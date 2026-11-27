@@ -1,31 +1,65 @@
 use anyhow::{Context, Result, anyhow};
+use parking_lot::RwLock;
 use serde_json::Value;
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let mut b = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .ip_family(crate::store::ip_family())
-            .user_agent(BROWSER_UA);
-        if let Some(p) = crate::store::proxy_setting() {
-            if let Ok(proxy) = ureq::Proxy::new(&p) {
-                b = b.proxy(Some(proxy));
-            }
+type NetKey = (Option<String>, bool);
+type CachedAgent = RwLock<Option<(NetKey, Arc<ureq::Agent>)>>;
+
+fn build_agent(connect_secs: u64, global_secs: u64, key: &NetKey) -> ureq::Agent {
+    let ip_family = if key.1 { ureq::config::IpFamily::Ipv4Only } else { ureq::config::IpFamily::Any };
+    let mut b = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(connect_secs)))
+        .timeout_global(Some(Duration::from_secs(global_secs)))
+        .http_status_as_error(false)
+        .ip_family(ip_family)
+        .user_agent(BROWSER_UA);
+    if let Some(p) = &key.0 {
+        if let Ok(proxy) = ureq::Proxy::new(p) {
+            b = b.proxy(Some(proxy));
         }
-        b.build().into()
-    })
+    }
+    b.build().into()
 }
 
-pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
-    let mut req = agent().get(url);
+fn cached_agent(slot: &CachedAgent, connect_secs: u64, global_secs: u64) -> Arc<ureq::Agent> {
+    let key = crate::store::network_config_key();
+    {
+        let r = slot.read();
+        if let Some((k, a)) = r.as_ref() {
+            if *k == key {
+                return a.clone();
+            }
+        }
+    }
+    let mut w = slot.write();
+    if let Some((k, a)) = w.as_ref() {
+        if *k == key {
+            return a.clone();
+        }
+    }
+    let built = Arc::new(build_agent(connect_secs, global_secs, &key));
+    *w = Some((key, built.clone()));
+    built
+}
+
+fn agent() -> Arc<ureq::Agent> {
+    static AGENT: OnceLock<CachedAgent> = OnceLock::new();
+    cached_agent(AGENT.get_or_init(|| RwLock::new(None)), 10, 30)
+}
+
+fn fast_agent() -> Arc<ureq::Agent> {
+    static FAST_AGENT: OnceLock<CachedAgent> = OnceLock::new();
+    cached_agent(FAST_AGENT.get_or_init(|| RwLock::new(None)), 5, 8)
+}
+
+fn get_bytes_with(client: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let mut req = client.get(url);
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
@@ -43,6 +77,16 @@ pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let client = agent();
+    get_bytes_with(&client, url, headers)
+}
+
+pub fn get_bytes_fast(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let client = fast_agent();
+    get_bytes_with(&client, url, headers)
+}
+
 pub fn get_text(url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&get_bytes(url, &[])?).into_owned())
 }
@@ -52,9 +96,15 @@ pub fn get_json(url: &str) -> Result<Value> {
     serde_json::from_slice(&b).context("invalid json")
 }
 
+pub fn get_json_fast(url: &str) -> Result<Value> {
+    let b = get_bytes_fast(url, &[("Accept", "application/json")])?;
+    serde_json::from_slice(&b).context("invalid json")
+}
+
 /// Returns (status, json)
-pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
-    let mut resp = agent().get(url).header("Accept", "application/json").call()?;
+pub fn get_json_status_fast(url: &str) -> Result<(u16, Value)> {
+    let client = fast_agent();
+    let mut resp = client.get(url).header("Accept", "application/json").call()?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))

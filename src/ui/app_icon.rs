@@ -100,6 +100,8 @@ pub fn apply(cx: &mut App) {
         let _ = cx;
         update_menu_icon(accent);
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (cx, accent);
 }
 
 #[cfg(windows)]

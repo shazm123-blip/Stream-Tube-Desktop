@@ -284,15 +284,16 @@ impl Render for HomePage {
         maybe_load_more(&self.scroll, &mut self.loading_more, has_more, cx, |this, cx| this.load_more(cx));
         let width = content_width(cx);
         let (_, card_w) = grid_columns(width, 300.0);
+        use crate::i18n::{explore_category, t};
         let mut chips = div().flex().gap_3().py_3().px_6().bg(p.bg).child(
             chip(
                 "chip-all",
                 if crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty() {
-                    "All"
+                    t("All")
                 } else if crate::recommend::available() {
-                    "For you"
+                    t("For you")
                 } else {
-                    "Popular"
+                    t("Popular")
                 },
                 self.chip == 0,
                 cx,
@@ -304,7 +305,7 @@ impl Render for HomePage {
         );
         if !s.hide_explore {
             for (i, (name, _)) in EXPLORE.iter().enumerate() {
-                chips = chips.child(chip(SharedString::from(format!("chip-{i}")), *name, self.chip == i + 1, cx).on_click(cx.listener(
+                chips = chips.child(chip(SharedString::from(format!("chip-{i}")), explore_category(name), self.chip == i + 1, cx).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.chip = i + 1;
                         this.load(cx);
@@ -325,7 +326,7 @@ impl Render for HomePage {
                     .cloned()
                     .collect();
                 if items.is_empty() {
-                    empty_state("tv", "Nothing here yet", "", cx).into_any_element()
+                    empty_state("tv", t("Nothing here yet"), "", cx).into_any_element()
                 } else {
                     let (videos, shorts): (Vec<Item>, Vec<Item>) =
                         items.into_iter().partition(|i| !matches!(i, Item::Video(v) if v.is_short));
@@ -340,7 +341,7 @@ impl Render for HomePage {
                                 .flex()
                                 .flex_col()
                                 .gap_4()
-                                .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
+                                .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title(t("Shorts"), cx)))
                                 .child(div().flex().gap_4().overflow_hidden().children(shorts.iter().take(8).filter_map(|i| i.as_video()).map(|v| shorts_card(v, px(200.), cx)))),
                         );
                     }

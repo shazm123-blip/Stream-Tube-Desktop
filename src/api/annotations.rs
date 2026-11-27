@@ -68,7 +68,7 @@ pub fn fetch(video_id: &str) -> Result<Vec<Annotation>> {
         return Err(anyhow!("not a video id"));
     }
     // served with Content-Encoding: gzip, which the HTTP client decodes
-    let bytes = match http::get_bytes(&url_for(video_id), &[]) {
+    let bytes = match http::get_bytes_fast(&url_for(video_id), &[]) {
         Ok(b) => b,
         // the archive answers 404 (or 403) for videos it has nothing for
         Err(e) if e.to_string().starts_with("HTTP 404 ") || e.to_string().starts_with("HTTP 403 ") => return Ok(Vec::new()),

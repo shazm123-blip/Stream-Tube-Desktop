@@ -62,6 +62,65 @@ pub fn disconnect() {
     save(&s);
 }
 
+/// Temporary Netscape-format cookie file removed automatically when dropped.
+pub struct TempCookieFile(PathBuf);
+
+impl TempCookieFile {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempCookieFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn format_netscape_cookies(cookies: &BTreeMap<String, String>, expiry: i64) -> String {
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for (k, v) in cookies {
+        if k.is_empty() || k.contains(['\t', '\r', '\n']) || v.contains(['\t', '\r', '\n']) {
+            continue;
+        }
+        out.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t{expiry}\t{k}\t{v}\n"));
+    }
+    out
+}
+
+fn write_temp_cookies_txt_to(dir: &std::path::Path, cookies: &BTreeMap<String, String>) -> Option<TempCookieFile> {
+    use std::io::Write;
+    use std::sync::atomic::AtomicU64;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if cookies.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(".yt-cookies-{}-{seq}.txt", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&path).ok()?;
+    let expiry = chrono::Utc::now().timestamp() + 30 * 86_400;
+    let content = format_netscape_cookies(cookies, expiry);
+    if f.write_all(content.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(TempCookieFile(path))
+}
+
+/// Writes the active browser sign-in cookies to a temporary `cookies.txt` for `yt-dlp`.
+pub fn write_temp_cookies_txt() -> Option<TempCookieFile> {
+    let cookies = session().lock().as_ref().map(|s| s.cookies.clone())?;
+    write_temp_cookies_txt_to(&crate::store::data_dir(), &cookies)
+}
+
 /// Stores a set of youtube.com cookies and checks they belong to a signed-in account.
 fn connect(cookies: BTreeMap<String, String>) -> Result<String> {
     if !has_login(&cookies) {
@@ -193,7 +252,34 @@ fn find_browser() -> Option<(String, PathBuf)> {
         ];
         candidates.into_iter().map(|(n, p)| (n.to_string(), PathBuf::from(p))).find(|(_, p)| p.is_file())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let apps = [
+            ("Google Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("Arc", "Arc.app/Contents/MacOS/Arc"),
+            ("Brave", "Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ("Microsoft Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ("Chromium", "Chromium.app/Contents/MacOS/Chromium"),
+            ("Vivaldi", "Vivaldi.app/Contents/MacOS/Vivaldi"),
+            ("Opera", "Opera.app/Contents/MacOS/Opera"),
+            ("Google Chrome Canary", "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"),
+        ];
+        for (n, rel) in apps {
+            let sys = PathBuf::from("/Applications").join(rel);
+            if sys.is_file() {
+                return Some((n.to_string(), sys));
+            }
+            if let Some(h) = &home {
+                let usr = h.join("Applications").join(rel);
+                if usr.is_file() {
+                    return Some((n.to_string(), usr));
+                }
+            }
+        }
+        None
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let names = [
             ("Google Chrome", "google-chrome"),
@@ -585,7 +671,8 @@ fn is_youtube_https(url: &str) -> bool {
 
 #[cfg(test)]
 mod host_tests {
-    use super::is_youtube_https;
+    use super::{format_netscape_cookies, is_youtube_https, write_temp_cookies_txt_to};
+    use std::collections::BTreeMap;
 
     #[::core::prelude::v1::test]
     fn only_youtube() {
@@ -595,5 +682,26 @@ mod host_tests {
         assert!(!is_youtube_https("https://youtube.com.evil.example/api"));
         assert!(!is_youtube_https("https://www.youtube.com@evil.example/api"));
         assert!(!is_youtube_https("https://evilyoutube.com/api"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn temp_cookie_file_formats_and_cleans_up() {
+        let mut cookies = BTreeMap::new();
+        cookies.insert("SID".into(), "abc123".into());
+        cookies.insert("BAD\tKEY".into(), "ignored".into());
+        let formatted = format_netscape_cookies(&cookies, 1_800_000_000);
+        assert!(formatted.starts_with("# Netscape HTTP Cookie File\n"));
+        assert!(formatted.contains(".youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tabc123\n"));
+        assert!(!formatted.contains("ignored"));
+
+        let dir = std::env::temp_dir().join(format!("streamtube-cookie-test-{}", std::process::id()));
+        let file = write_temp_cookies_txt_to(&dir, &cookies).expect("cookie file created");
+        let path = file.path().to_path_buf();
+        assert!(path.is_file());
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("\tSID\tabc123\n"));
+        drop(file);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

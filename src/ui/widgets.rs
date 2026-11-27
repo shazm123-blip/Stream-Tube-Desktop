@@ -376,10 +376,11 @@ pub fn rich_text_with(id: impl Into<ElementId>, text: String, emojis: &[(String,
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             let t = copy_text.clone();
-            let mut items = vec![crate::ui::app::MenuItem::new("copy", "Copy all text", move |_, cx| crate::ui::copy_to_clipboard(t.clone(), cx))];
+            let mut items = vec![crate::ui::app::MenuItem::new("copy", crate::i18n::t("Copy all text"), move |_, cx| crate::ui::copy_to_clipboard(t.clone(), cx))];
             for u in urls.iter().take(3) {
                 let u2 = u.clone();
-                let label = if u.chars().count() > 40 { format!("Copy link {}…", u.chars().take(40).collect::<String>()) } else { format!("Copy link {u}") };
+                let prefix = crate::i18n::tr("Copy link", "复制链接");
+                let label = if u.chars().count() > 40 { format!("{prefix} {}…", u.chars().take(40).collect::<String>()) } else { format!("{prefix} {u}") };
                 items.push(crate::ui::app::MenuItem::new("link", label, move |_, cx| crate::ui::copy_to_clipboard(u2.clone(), cx)));
             }
             crate::ui::app::open_menu(ev.position, items, window, cx);

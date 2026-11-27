@@ -312,7 +312,7 @@ pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Di
 }
 
 pub fn error_state(err: &str, cx: &App) -> Div {
-    empty_state("circle-alert", "Something went wrong", &friendly_error(err), cx)
+    empty_state("circle-alert", crate::i18n::t("Something went wrong"), &friendly_error(err), cx)
 }
 
 /// One readable line instead of raw HTTP bodies or error chains.
@@ -324,26 +324,38 @@ pub fn friendly_error(err: &str) -> String {
         .and_then(|r| r.get(..3))
         .and_then(|c| c.parse::<u16>().ok());
     match status {
-        Some(404) => return "This page isn't available.".into(),
-        Some(429) => return "YouTube is rate limiting requests. Try again in a minute.".into(),
-        Some(s) if (400..500).contains(&s) => return format!("YouTube rejected the request (HTTP {s})."),
-        Some(s) if s >= 500 => return format!("YouTube had a problem (HTTP {s}). Try again."),
+        Some(404) => return crate::i18n::t("This page isn't available.").into(),
+        Some(429) => return crate::i18n::t("YouTube is rate limiting requests. Try again in a minute.").into(),
+        Some(s) if (400..500).contains(&s) => {
+            return if crate::i18n::is_zh() {
+                format!("YouTube 拒绝了该请求（HTTP {s}）。")
+            } else {
+                format!("YouTube rejected the request (HTTP {s}).")
+            };
+        }
+        Some(s) if s >= 500 => {
+            return if crate::i18n::is_zh() {
+                format!("YouTube 服务器出现问题（HTTP {s}），请重试。")
+            } else {
+                format!("YouTube had a problem (HTTP {s}). Try again.")
+            };
+        }
         _ => {}
     }
     if ["dns", "timed out", "timeout", "connect", "network", "resolve"].iter().any(|k| lower.contains(k)) {
-        return "Couldn't reach YouTube. Check your connection.".into();
+        return crate::i18n::t("Couldn't reach YouTube. Check your connection.").into();
     }
     if lower.contains("recording is not available") {
-        return "This live stream has ended and its recording isn't available.".into();
+        return crate::i18n::t("This live stream has ended and its recording isn't available.").into();
     }
     if lower.contains("premieres in") || lower.contains("live event will begin") {
-        return "This hasn't started yet.".into();
+        return crate::i18n::t("This hasn't started yet.").into();
     }
     if lower.contains("members-only") || lower.contains("join this channel") {
-        return "This video is for channel members only.".into();
+        return crate::i18n::t("This video is for channel members only.").into();
     }
     if lower.contains("private video") {
-        return "This video is private.".into();
+        return crate::i18n::t("This video is private.").into();
     }
     let line = err.lines().next().unwrap_or(err).trim();
     // which YouTube client failed is a detail, not news
@@ -385,7 +397,7 @@ pub fn avatar(url: Option<&str>, size: Pixels, name: &str, cx: &App) -> AnyEleme
 
 pub fn copy_to_clipboard(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    toast(cx, "Link copied to clipboard");
+    toast(cx, crate::i18n::t("Link copied to clipboard"));
 }
 
 /// Brand colors of the Stream Tube logo.

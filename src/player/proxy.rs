@@ -4,11 +4,11 @@
 //! throttles large single requests. mpv asks for whole files, so it talks to
 //! this proxy instead, which serves mpv's (possibly open-ended) ranges by
 //! fetching bounded chunks from YouTube, like yt-dlp's chunked downloader.
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const FIRST_CHUNK: u64 = 1 << 20; // small first chunk: fast start and seeks
 const CHUNK: u64 = 8 << 20;
@@ -326,22 +326,40 @@ fn serve_pass(conn: &mut TcpStream, url: &str, range: Option<(u64, Option<u64>)>
     conn.flush()
 }
 
-fn agent() -> &'static ureq::Agent {
-    static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| {
-        let mut b = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .ip_family(crate::store::ip_family())
-            .timeout_connect(Some(std::time::Duration::from_secs(10)))
-            .timeout_recv_body(Some(std::time::Duration::from_secs(30)));
-        // video data goes through the user's proxy too (HTTP or SOCKS)
-        if let Some(p) = crate::store::proxy_setting() {
-            if let Ok(proxy) = ureq::Proxy::new(&p) {
-                b = b.proxy(Some(proxy));
+fn agent() -> Arc<ureq::Agent> {
+    type Key = (Option<String>, bool);
+    static A: OnceLock<RwLock<Option<(Key, Arc<ureq::Agent>)>>> = OnceLock::new();
+    let lock = A.get_or_init(|| RwLock::new(None));
+    let key = crate::store::network_config_key();
+    {
+        let r = lock.read();
+        if let Some((k, a)) = r.as_ref() {
+            if *k == key {
+                return a.clone();
             }
         }
-        b.build().new_agent()
-    })
+    }
+    let mut w = lock.write();
+    if let Some((k, a)) = w.as_ref() {
+        if *k == key {
+            return a.clone();
+        }
+    }
+    let ip_family = if key.1 { ureq::config::IpFamily::Ipv4Only } else { ureq::config::IpFamily::Any };
+    let mut b = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .ip_family(ip_family)
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(30)));
+    // video data goes through the user's proxy too (HTTP or SOCKS)
+    if let Some(p) = &key.0 {
+        if let Ok(proxy) = ureq::Proxy::new(p) {
+            b = b.proxy(Some(proxy));
+        }
+    }
+    let built = Arc::new(b.build().new_agent());
+    *w = Some((key, built.clone()));
+    built
 }
 
 /// Learns the total size with a 1-byte request when the API didn't provide it.

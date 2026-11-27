@@ -6,6 +6,7 @@ mod perf;
 mod recommend;
 mod downloads;
 mod feed;
+mod i18n;
 mod import;
 mod links;
 mod locale;
@@ -86,10 +87,17 @@ fn main() {
             cx.set_global(ui::Pal::new(true, store::settings_snapshot().accent));
             ui::apply_theme(None, cx);
             player::controller::init(cx);
+            player::mpv::warm_up();
             perf::mark("player init");
             let opts = WindowOptions {
                 window_bounds: Some(saved_window_bounds(cx)),
-                titlebar: Some(TitlebarOptions { title: Some("Stream Tube".into()), appears_transparent: true, ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Stream Tube".into()),
+                    appears_transparent: true,
+                    #[cfg(target_os = "macos")]
+                    traffic_light_position: Some(point(px(12.), px(20.))),
+                    ..Default::default()
+                }),
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };

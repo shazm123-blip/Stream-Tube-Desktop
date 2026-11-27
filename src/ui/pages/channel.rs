@@ -32,7 +32,7 @@ const WANTED_TABS: &[&str] = &["Home", "Videos", "Shorts", "Live", "Podcasts", "
 
 impl ChannelPage {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search channel"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search channel")));
         let sub = cx.subscribe_in(&search, window, |this: &mut Self, st, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 let q = st.read(cx).value().to_string();
@@ -236,27 +236,28 @@ impl Render for ChannelPage {
                                     .gap_2()
                                     .pt_2()
                                     .child(subscribe_button("ch-sub".into(), &d.info, subscribed, cx))
-                                    .when_some(speed, |el, sp| el.child(pill("ch-speed", Some("gauge"), format!("{sp}x speed"), cx)))
+                                    .when_some(speed, |el, sp| el.child(pill("ch-speed", Some("gauge"), if crate::i18n::is_zh() { format!("{sp}x 倍速") } else { format!("{sp}x speed") }, cx)))
                                     .child(pill("ch-more", Some("ellipsis"), "", cx).w_9().px_0().justify_center().on_click(move |ev, window, cx| {
+                                        use crate::i18n::t;
                                         let info = info2.clone();
                                         let info3 = info2.clone();
                                         let id = info2.id.clone();
                                         let mut items = vec![
-                                            MenuItem::new("link", "Copy channel link", move |_, cx| {
+                                            MenuItem::new("link", t("Copy channel link"), move |_, cx| {
                                                 copy_to_clipboard(format!("https://www.youtube.com/channel/{}", info.id), cx)
                                             }),
-                                            MenuItem::new("globe", "Open on YouTube", move |_, _| {
+                                            MenuItem::new("globe", t("Open on YouTube"), move |_, _| {
                                                 let _ = open::that(format!("https://www.youtube.com/channel/{id}"));
                                             }),
                                         ];
                                         if blocked {
-                                            items.push(MenuItem::new("circle-check", "Unblock channel", move |_, cx| {
+                                            items.push(MenuItem::new("circle-check", t("Unblock channel"), move |_, cx| {
                                                 let id = info3.id.clone();
                                                 store::update_settings(|s| s.blocked_channels.retain(|(i, _)| *i != id));
                                                 cx.refresh_windows();
                                             }));
                                         } else {
-                                            items.push(MenuItem::new("ban", "Block channel (hide everywhere)", move |_, cx| {
+                                            items.push(MenuItem::new("ban", t("Block channel (hide everywhere)"), move |_, cx| {
                                                 let (id, name) = (info3.id.clone(), info3.name.clone());
                                                 store::update_settings(|s| s.blocked_channels.push((id, name)));
                                                 cx.refresh_windows();
@@ -264,7 +265,7 @@ impl Render for ChannelPage {
                                         }
                                         if store::speed_reset_available(&info2.id) {
                                             let id = info2.id.clone();
-                                            items.push(MenuItem::new("gauge", "Reset remembered speed", move |_, cx| {
+                                            items.push(MenuItem::new("gauge", t("Reset remembered speed"), move |_, cx| {
                                                 store::clear_channel_speed(&id);
                                                 cx.refresh_windows();
                                             }));
@@ -287,7 +288,7 @@ impl Render for ChannelPage {
                     .text_color(if active { p.text } else { p.text2 })
                     .when(active, |el| el.border_b_2().border_color(p.text))
                     .hover(move |s| s.text_color(p.text))
-                    .child(t.title.clone())
+                    .child(crate::i18n::channel_tab(&t.title).to_string())
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(i, cx))),
             );
         }
@@ -313,7 +314,7 @@ impl Render for ChannelPage {
                     })
                     .collect();
                 if items.is_empty() {
-                    empty_state("video-off", "This channel has no content here", "", cx).into_any_element()
+                    empty_state("video-off", crate::i18n::t("This channel has no content here"), "", cx).into_any_element()
                 } else if tab_title == "Shorts" && self.searching.is_none() {
                     let (_, w) = grid_columns(width, 200.0);
                     grid(items.iter().filter_map(|i| i.as_video()).map(|v| shorts_card(v, w, cx)).collect(), width).into_any_element()

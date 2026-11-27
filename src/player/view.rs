@@ -28,6 +28,8 @@ pub struct PlayerView {
     /// shown in the picture-in-picture window
     pub pip: bool,
     show_until: Instant,
+    last_poke: Instant,
+    hide_task: Option<Task<()>>,
     hovering: bool,
     menu: Option<Menu>,
     menu_closed_at: std::time::Instant,
@@ -58,6 +60,8 @@ impl PlayerView {
             mini,
             pip: false,
             show_until: Instant::now() + Duration::from_secs(3),
+            last_poke: Instant::now() - Duration::from_secs(5),
+            hide_task: None,
             hovering: false,
             menu: None,
             menu_closed_at: std::time::Instant::now() - std::time::Duration::from_secs(5),
@@ -77,19 +81,26 @@ impl PlayerView {
     }
 
     fn poke(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let was_visible = now < self.show_until;
         let hide = Duration::from_millis(store::settings_snapshot().controls_hide_ms.max(800));
-        self.show_until = Instant::now() + hide;
-        cx.notify();
-        let until = self.show_until;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(hide + Duration::from_millis(100)).await;
-            let _ = this.update(cx, |v, cx| {
-                if v.show_until == until {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.show_until = now + hide;
+        if !was_visible || now.duration_since(self.last_poke) >= Duration::from_millis(250) {
+            self.last_poke = now;
+            if !was_visible {
+                cx.notify();
+            }
+            let until = self.show_until;
+            self.hide_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(hide + Duration::from_millis(100)).await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.show_until <= Instant::now() {
+                        cx.notify();
+                    }
+                    let _ = until;
+                });
+            }));
+        }
     }
 
     fn frac_in(b: Bounds<Pixels>, x: Pixels) -> f32 {
@@ -107,7 +118,7 @@ impl PlayerView {
 }
 
 fn speed_label(s: f64) -> String {
-    if (s - 1.0).abs() < 0.001 { "Normal".into() } else { format!("{s}") }
+    if (s - 1.0).abs() < 0.001 { crate::i18n::t("Normal").into() } else { format!("{s}") }
 }
 
 impl Render for PlayerView {
@@ -139,16 +150,21 @@ impl Render for PlayerView {
                 canvas(
                     move |bounds, _, _| {
                         if let Some(m) = &mpv {
-                            // Render at the video's own resolution (capped at 1080p): mpv then
-                            // only converts colors, and the GPU scales the image for display.
+                            // Render no larger than both the video's own resolution and the
+                            // displayed surface size (capped at 1080p) so small/mini players
+                            // don't software-render full 1080p frames.
+                            let aw = f32::from(bounds.size.width) * scale;
+                            let ah = f32::from(bounds.size.height) * scale;
                             let (vw, vh) = (vsize.0 as f32, vsize.1 as f32);
                             if vw > 0.0 && vh > 0.0 {
-                                let k = (1920.0 / vw).min(1080.0 / vh).min(1.0);
-                                m.set_render_size((vw * k) as u32, (vh * k) as u32);
+                                let max_w = if aw >= 16.0 { aw.min(1920.0) } else { 1920.0 };
+                                let max_h = if ah >= 16.0 { ah.min(1080.0) } else { 1080.0 };
+                                let k = (max_w / vw).min(max_h / vh).min(1.0);
+                                let rw = (((vw * k) as u32 + 15) / 16 * 16).max(16);
+                                let rh = (((vh * k) as u32 + 1) / 2 * 2).max(16);
+                                m.set_render_size(rw, rh);
                             } else {
-                                let aw = f32::from(bounds.size.width) * scale;
-                                let ah = f32::from(bounds.size.height) * scale;
-                                m.set_render_size((aw as u32).min(1280), (ah as u32).min(720));
+                                m.set_render_size((aw as u32).min(1280).max(16), (ah as u32).min(720).max(16));
                             }
                         }
                     },
@@ -185,7 +201,7 @@ impl Render for PlayerView {
                                     .text_xs()
                                     .text_color(white())
                                     .child(icon("headphones").size_4().text_color(white()))
-                                    .child("Audio only"),
+                                    .child(crate::i18n::t("Audio only")),
                             ),
                     )
                 })
@@ -211,6 +227,7 @@ impl Render for PlayerView {
                     this.press = None;
                     this.player.update(cx, |p, _| p.end_boost());
                 }
+                let prev_hover = this.hover_frac;
                 if let Some(_) = this.drag_seek {
                     let f = Self::frac_in(this.seek_bounds.get(), ev.position.x);
                     this.drag_seek = Some(f);
@@ -226,6 +243,9 @@ impl Render for PlayerView {
                     } else {
                         None
                     };
+                }
+                if this.drag_seek.is_some() || this.drag_vol || this.hover_frac != prev_hover {
+                    cx.notify();
                 }
                 this.poke(cx);
             }))
@@ -392,6 +412,7 @@ impl Render for PlayerView {
         // loading / error overlays
         if let Some(e) = error {
             let retry_player = self.player.clone();
+            let is_bot = crate::api::streams::is_bot_or_login_error(&e);
             root = root.child(
                 div()
                     .absolute()
@@ -405,25 +426,82 @@ impl Render for PlayerView {
                     .bg(hsla(0., 0., 0., 0.85))
                     .child(icon("circle-alert").size_10().text_color(white()))
                     .child(div().text_color(white()).text_center().max_w(px(560.)).text_sm().child(crate::ui::friendly_error(&e)))
+                    .when(is_bot, |d| {
+                        d.child(
+                            div()
+                                .text_color(hsla(0., 0., 1., 0.72))
+                                .text_center()
+                                .max_w(px(560.))
+                                .text_xs()
+                                .child(crate::i18n::t("YouTube blocked anonymous playback from this network. Connect your YouTube account in Browser sign-in, or switch proxy node / playback client in Settings.")),
+                        )
+                    })
                     .when(!mini, |d| {
                         d.child(
                             div()
-                                .id("retry")
-                                .px_4()
-                                .py_2()
-                                .rounded_full()
-                                .bg(white())
-                                .text_color(black())
-                                .text_sm()
-                                .cursor_pointer()
-                                .child("Retry")
-                                .on_click(move |_, _, cx| {
-                                    retry_player.update(cx, |p, cx| {
-                                        if let Some(v) = p.video.clone() {
-                                            let t = p.time;
-                                            p.play(v, Some(t), cx);
-                                        }
-                                    });
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("retry")
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_full()
+                                        .bg(white())
+                                        .text_color(black())
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .child(crate::i18n::t("Retry"))
+                                        .on_click(move |_, _, cx| {
+                                            retry_player.update(cx, |p, cx| {
+                                                if let Some(v) = p.video.clone() {
+                                                    crate::api::streams::invalidate(&v.id);
+                                                    let t = p.time;
+                                                    p.play(v, Some(t), cx);
+                                                }
+                                            });
+                                        }),
+                                )
+                                .when(is_bot && !crate::api::web::connected(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("err-web-signin")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_full()
+                                            .bg(hsla(0., 0., 1., 0.16))
+                                            .border_1()
+                                            .border_color(hsla(0., 0., 1., 0.28))
+                                            .text_color(white())
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .child(crate::i18n::t("Browser sign-in"))
+                                            .on_click(|_, _, cx| {
+                                                crate::ui::app::open_web_sign_in(cx);
+                                            }),
+                                    )
+                                })
+                                .when(is_bot, |d| {
+                                    d.child(
+                                        div()
+                                            .id("err-settings")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_full()
+                                            .bg(hsla(0., 0., 1., 0.16))
+                                            .border_1()
+                                            .border_color(hsla(0., 0., 1., 0.28))
+                                            .text_color(white())
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .child(crate::i18n::t("Settings"))
+                                            .on_click(|_, window, cx| {
+                                                navigate(Route::Settings, window, cx);
+                                            }),
+                                    )
                                 }),
                         )
                     }),
@@ -470,7 +548,10 @@ impl Render for PlayerView {
                     .text_sm()
                     .cursor_pointer()
                     .child(div().size_2().rounded_full().bg(rgb(services::sponsor_category_color(&seg.category))))
-                    .child(format!("Skip {}", services::sponsor_category_name(&seg.category)))
+                    .child({
+                        let cat = crate::i18n::sb_category(&seg.category, services::sponsor_category_name(&seg.category));
+                        if crate::i18n::is_zh() { format!("跳过{cat}") } else { format!("Skip {cat}") }
+                    })
                     .child(icon("skip-forward").size_4().text_color(white()))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -497,7 +578,7 @@ impl Render for PlayerView {
                     .text_sm()
                     .cursor_pointer()
                     .child(icon("sparkles").size_4().text_color(rgb(0xff1684)))
-                    .child("Jump to highlight")
+                    .child(crate::i18n::t("Jump to highlight"))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         pp.update(cx, |p, _| p.seek_to(start))
@@ -636,31 +717,32 @@ impl PlayerView {
 }
 
 fn context_items(player: &Entity<Player>, cx: &App) -> Vec<crate::ui::app::MenuItem> {
+    use crate::i18n::t;
     use crate::ui::app::MenuItem;
     let pl = player.read(cx);
     let id = pl.video.as_ref().map(|v| v.id.clone()).unwrap_or_default();
-    let t = pl.time.max(0.0) as u64;
+    let t_pos = pl.time.max(0.0) as u64;
     let looping = pl.loop_video;
     let stats = pl.show_stats;
     let (p1, p2, p3, p4) = (player.clone(), player.clone(), player.clone(), player.clone());
     let (id1, id2) = (id.clone(), id);
     vec![
-        MenuItem::new("repeat", if looping { "Loop: on" } else { "Loop: off" }, move |_, cx| {
+        MenuItem::new("repeat", t(if looping { "Loop: on" } else { "Loop: off" }), move |_, cx| {
             p1.update(cx, |p, cx| {
                 p.set_loop(!looping);
                 cx.notify()
             })
         }),
-        MenuItem::new("link", "Copy video URL", move |_, cx| {
+        MenuItem::new("link", t("Copy video URL"), move |_, cx| {
             crate::ui::copy_to_clipboard(format!("https://youtu.be/{id1}"), cx);
-            crate::ui::toast(cx, "Link copied");
+            crate::ui::toast(cx, t("Link copied"));
         }),
-        MenuItem::new("clock", "Copy video URL at current time", move |_, cx| {
-            crate::ui::copy_to_clipboard(format!("https://youtu.be/{id2}?t={t}"), cx);
-            crate::ui::toast(cx, "Link copied");
+        MenuItem::new("clock", t("Copy video URL at current time"), move |_, cx| {
+            crate::ui::copy_to_clipboard(format!("https://youtu.be/{id2}?t={t_pos}"), cx);
+            crate::ui::toast(cx, t("Link copied"));
         }),
-        MenuItem::new("camera", "Screenshot", move |_, cx| p2.update(cx, |p, cx| p.screenshot(cx))),
-        MenuItem::new("activity", if stats { "Hide stats for nerds" } else { "Stats for nerds" }, move |_, cx| {
+        MenuItem::new("camera", t("Screenshot"), move |_, cx| p2.update(cx, |p, cx| p.screenshot(cx))),
+        MenuItem::new("activity", t(if stats { "Hide stats for nerds" } else { "Stats for nerds" }), move |_, cx| {
             p3.update(cx, |p, cx| {
                 p.show_stats = !stats;
                 cx.notify()
@@ -668,7 +750,7 @@ fn context_items(player: &Entity<Player>, cx: &App) -> Vec<crate::ui::app::MenuI
         }),
     ]
     .into_iter()
-    .chain(std::iter::once(MenuItem::new("pause", "Play / pause", move |_, cx| p4.update(cx, |p, cx| {
+    .chain(std::iter::once(MenuItem::new("pause", t("Play / pause"), move |_, cx| p4.update(cx, |p, cx| {
         p.toggle_pause();
         cx.notify()
     }))))
@@ -1314,37 +1396,39 @@ impl PlayerView {
             }));
         match menu {
             Menu::Main => {
+                use crate::i18n::t;
                 let q = if pl.audio_only {
-                    "Audio only".to_string()
+                    t("Audio only").to_string()
                 } else {
                     let h = pl.current_height();
-                    if h > 0 { format!("{}p", h) } else { "Auto".into() }
+                    if h > 0 { format!("{}p", h) } else { t("Auto").into() }
                 };
                 let caption = pl
                     .caption
                     .and_then(|i| pl.streams.as_ref()?.captions.get(i))
                     .map(|c| c.name.clone())
-                    .unwrap_or_else(|| "Off".into());
+                    .unwrap_or_else(|| t("Off").into());
                 let audio_tracks = pl.audio_tracks();
                 let audio_only = pl.audio_only;
                 let looping = pl.loop_video;
                 let speed = pl.speed;
                 let source = pl.streams.as_ref().map(|s| s.source).unwrap_or("");
+                let on_off = |b: bool| t(if b { "On" } else { "Off" }).to_string();
                 panel = panel
-                    .child(row("m-q".into(), Some("sliders-horizontal"), "Quality".into(), Some(q), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Quality); cx.notify() })))
-                    .child(row("m-s".into(), Some("gauge"), "Playback speed".into(), Some(speed_label(speed)), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Speed); cx.notify() })))
-                    .child(row("m-c".into(), Some("captions"), "Subtitles/CC".into(), Some(caption), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Captions); cx.notify() })))
+                    .child(row("m-q".into(), Some("sliders-horizontal"), t("Quality").into(), Some(q), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Quality); cx.notify() })))
+                    .child(row("m-s".into(), Some("gauge"), t("Playback speed").into(), Some(speed_label(speed)), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Speed); cx.notify() })))
+                    .child(row("m-c".into(), Some("captions"), t("Subtitles/CC").into(), Some(caption), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Captions); cx.notify() })))
                     .when(audio_tracks.len() > 1, |d| {
-                        let cur = pl.audio_track.clone().unwrap_or_else(|| "Default".into());
-                        d.child(row("m-a".into(), Some("languages"), "Audio track".into(), Some(cur), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Audio); cx.notify() })))
+                        let cur = pl.audio_track.clone().unwrap_or_else(|| t("Default").into());
+                        d.child(row("m-a".into(), Some("languages"), t("Audio track").into(), Some(cur), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Audio); cx.notify() })))
                     })
                     .child(
-                        row("m-ao".into(), Some("headphones"), "Audio only (background)".into(), Some(if audio_only { "On".into() } else { "Off".into() }), false)
+                        row("m-ao".into(), Some("headphones"), t("Audio only (background)").into(), Some(on_off(audio_only)), false)
                             .on_click(cx.listener(move |t, _, _, cx| t.player.update(cx, |p, cx| p.set_audio_only(!audio_only, cx)))),
                     )
                     .child({
                         let ambient = store::settings_snapshot().ambient_mode;
-                        row("m-amb".into(), Some("sun"), "Ambient mode".into(), Some(if ambient { "On".into() } else { "Off".into() }), false).on_click(cx.listener(move |t, _, _, cx| {
+                        row("m-amb".into(), Some("sun"), t("Ambient mode").into(), Some(on_off(ambient)), false).on_click(cx.listener(move |t, _, _, cx| {
                             store::update_settings(|s| s.ambient_mode = !ambient);
                             t.player.update(cx, |p, cx| {
                                 if ambient {
@@ -1357,7 +1441,7 @@ impl PlayerView {
                     })
                     .when(!pl.annotations.is_empty(), |d| {
                         let on = store::settings_snapshot().annotations;
-                        d.child(row("m-ann".into(), Some("message-square"), "Annotations".into(), Some(if on { "On".into() } else { "Off".into() }), false).on_click(
+                        d.child(row("m-ann".into(), Some("message-square"), t("Annotations").into(), Some(on_off(on)), false).on_click(
                             cx.listener(move |_, _, _, cx| {
                                 store::update_settings(|s| s.annotations = !on);
                                 cx.notify();
@@ -1365,11 +1449,11 @@ impl PlayerView {
                         ))
                     })
                     .child(
-                        row("m-l".into(), Some("repeat"), "Loop".into(), Some(if looping { "On".into() } else { "Off".into() }), false)
+                        row("m-l".into(), Some("repeat"), t("Loop").into(), Some(on_off(looping)), false)
                             .on_click(cx.listener(move |t, _, _, cx| t.player.update(cx, |p, cx| { p.set_loop(!looping); cx.notify() }))),
                     )
                     .child(
-                        row("m-stats".into(), Some("activity"), "Stats for nerds".into(), None, false).on_click(cx.listener(|t, _, _, cx| {
+                        row("m-stats".into(), Some("activity"), t("Stats for nerds").into(), None, false).on_click(cx.listener(|t, _, _, cx| {
                             t.menu = None;
                             t.player.update(cx, |p, cx| {
                                 p.show_stats = !p.show_stats;
@@ -1378,11 +1462,11 @@ impl PlayerView {
                         })),
                     )
                     .child(
-                        row("m-shot".into(), Some("camera"), "Screenshot".into(), None, false)
+                        row("m-shot".into(), Some("camera"), t("Screenshot").into(), None, false)
                             .on_click(cx.listener(|t, _, _, cx| { t.menu = None; t.player.update(cx, |p, cx| p.screenshot(cx)) })),
                     )
                     .child(
-                        row("m-ext".into(), Some("external-link"), "Open in external player".into(), None, false).on_click(cx.listener(|t, _, _, cx| {
+                        row("m-ext".into(), Some("external-link"), t("Open in external player").into(), None, false).on_click(cx.listener(|t, _, _, cx| {
                             t.menu = None;
                             let (id, time) = {
                                 let p = t.player.read(cx);
@@ -1394,12 +1478,12 @@ impl PlayerView {
                             }
                         })),
                     )
-                    .child(div().px_4().pt_1().text_xs().text_color(hsla(0., 0., 1., 0.5)).child(format!("Source: {source} • libmpv")));
+                    .child(div().px_4().pt_1().text_xs().text_color(hsla(0., 0., 1., 0.5)).child(format!("{}: {source} • libmpv", crate::i18n::tr("Source", "视频源"))));
             }
             Menu::Quality => {
                 let cur = pl.quality;
                 let quals = pl.available_qualities();
-                panel = panel.child(header("Quality", cx));
+                panel = panel.child(header(crate::i18n::t("Quality"), cx));
                 for q in quals {
                     panel = panel.child(
                         row(SharedString::from(format!("q-{q}")), None, format!("{q}p{}", if q >= 2160 { " 4K" } else if q >= 720 { " HD" } else { "" }), None, q == cur)
@@ -1413,7 +1497,7 @@ impl PlayerView {
             }
             Menu::Speed => {
                 let cur = pl.speed;
-                panel = panel.child(header("Playback speed", cx));
+                panel = panel.child(header(crate::i18n::t("Playback speed"), cx));
                 for s in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0] {
                     panel = panel.child(
                         row(SharedString::from(format!("s-{s}")), None, speed_label(s), None, (cur - s).abs() < 0.001)
@@ -1438,15 +1522,16 @@ impl PlayerView {
             Menu::Captions => {
                 let cur = pl.caption;
                 let tracks = pl.streams.as_ref().map(|s| s.captions.clone()).unwrap_or_default();
-                panel = panel.child(header("Subtitles/CC", cx)).child(
-                    row("cap-off".into(), None, "Off".into(), None, cur.is_none()).on_click(cx.listener(|t, _, _, cx| {
+                panel = panel.child(header(crate::i18n::t("Subtitles/CC"), cx)).child(
+                    row("cap-off".into(), None, crate::i18n::t("Off").into(), None, cur.is_none()).on_click(cx.listener(|t, _, _, cx| {
                         t.menu = None;
                         t.player.update(cx, |p, cx| p.set_caption(None, cx));
                     })),
                 );
+                let auto_tag = crate::i18n::tr(" (auto-generated)", "（自动生成）");
                 for (i, c) in tracks.iter().enumerate() {
                     panel = panel.child(
-                        row(SharedString::from(format!("cap-{i}")), None, format!("{}{}", c.name, if c.auto && !c.name.contains("auto") { " (auto-generated)" } else { "" }), None, cur == Some(i))
+                        row(SharedString::from(format!("cap-{i}")), None, format!("{}{}", c.name, if c.auto && !c.name.contains("auto") { auto_tag } else { "" }), None, cur == Some(i))
                             .on_click(cx.listener(move |t, _, _, cx| {
                                 t.menu = None;
                                 t.player.update(cx, |p, cx| p.set_caption(Some(i), cx));
@@ -1457,7 +1542,7 @@ impl PlayerView {
             Menu::Audio => {
                 let cur = pl.audio_track.clone();
                 let tracks = pl.audio_tracks();
-                panel = panel.child(header("Audio track", cx));
+                panel = panel.child(header(crate::i18n::t("Audio track"), cx));
                 for (i, t) in tracks.into_iter().enumerate() {
                     let active = cur.as_deref() == Some(t.as_str());
                     let t2 = t.clone();

@@ -53,7 +53,7 @@ pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
         return;
     }
     if !store::settings_snapshot().download_dir_chosen {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save downloads here".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(crate::i18n::t("Save downloads here").into()) });
         cx.spawn(async move |cx| {
             let picked = rx.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
             let _ = cx.update(|cx| match picked {
@@ -64,7 +64,7 @@ pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
                     });
                     start_many(videos, cx);
                 }
-                None => toast(cx, "Download cancelled"),
+                None => toast(cx, crate::i18n::t("Download cancelled")),
             });
         })
         .detach();
@@ -75,7 +75,7 @@ pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
         start(v, None, cx);
     }
     if n > 1 {
-        toast(cx, format!("Downloading {n} videos"));
+        toast(cx, if crate::i18n::is_zh() { format!("正在下载 {n} 个视频") } else { format!("Downloading {n} videos") });
     }
 }
 
@@ -86,7 +86,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Save downloads here".into()),
+            prompt: Some(crate::i18n::t("Save downloads here").into()),
         });
         cx.spawn(async move |cx| {
             let picked = rx.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
@@ -98,7 +98,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
                     });
                     start(video, format, cx);
                 }
-                None => toast(cx, "Download cancelled"),
+                None => toast(cx, crate::i18n::t("Download cancelled")),
             });
         })
         .detach();
@@ -114,16 +114,16 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
         let v2 = video.clone();
         crate::ui::toast_with_actions(
             cx,
-            "Higher quality downloads use yt-dlp",
+            crate::i18n::t("Higher quality downloads use yt-dlp"),
             vec![
                 (
-                    format!("Get yt-dlp ({YTDLP_SIZE})").into(),
+                    if crate::i18n::is_zh() { format!("获取 yt-dlp ({YTDLP_SIZE})") } else { format!("Get yt-dlp ({YTDLP_SIZE})") }.into(),
                     Arc::new(move |_, cx: &mut App| {
                         PENDING.lock().push((video.clone(), Some(fmt.clone())));
                         fetch_ytdlp(cx);
                     }),
                 ),
-                ("Download 360p".into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
+                (crate::i18n::t("Download 360p").into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
             ],
         );
         return;
@@ -138,16 +138,16 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
         let v2 = video.clone();
         crate::ui::toast_with_actions(
             cx,
-            "Videos above 360p need FFmpeg to join video and audio",
+            crate::i18n::t("Videos above 360p need FFmpeg to join video and audio"),
             vec![
                 (
-                    format!("Get FFmpeg ({FFMPEG_SIZE})").into(),
+                    if crate::i18n::is_zh() { format!("获取 FFmpeg ({FFMPEG_SIZE})") } else { format!("Get FFmpeg ({FFMPEG_SIZE})") }.into(),
                     Arc::new(move |_, cx: &mut App| {
                         PENDING.lock().push((video.clone(), Some(fmt.clone())));
                         fetch_ffmpeg(cx);
                     }),
                 ),
-                ("Download 360p".into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
+                (crate::i18n::t("Download 360p").into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
             ],
         );
         return;
@@ -165,7 +165,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
     };
     let jobs = d.jobs.clone();
     jobs.lock().push(job.clone());
-    toast(cx, format!("Downloading “{}”", video.title));
+    toast(cx, if crate::i18n::is_zh() { format!("正在下载“{}”", video.title) } else { format!("Downloading “{}”", video.title) });
     let jid = job.id;
     let cancel = job.cancel.clone();
     let jobs2 = jobs.clone();
@@ -315,8 +315,12 @@ pub fn retry_with_ios(err: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::Settings, extra: &[&str], name: Option<&str>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
     {
+        let _cookies = crate::api::web::write_temp_cookies_txt();
         let mut cmd = Command::new(bin);
         cmd.args(extra);
+        if let Some(ref cf) = _cookies {
+            cmd.arg("--cookies").arg(cf.path());
+        }
         if let Some(p) = crate::store::proxy_setting() {
             cmd.arg("--proxy").arg(p);
         }
@@ -345,7 +349,7 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
         }
         hide_window(&mut cmd);
         let mut child = cmd.spawn()?;
-        progress(0.0, "Getting video info…");
+        progress(0.0, crate::i18n::t("Getting video info…"));
         let stdout = child.stdout.take().unwrap();
         // drain stderr on its own thread so a chatty yt-dlp can't block on a full pipe
         let stderr = child.stderr.take().unwrap();
@@ -372,8 +376,15 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
                 }
                 last_pct = pct;
                 let overall = if phase == 0 { pct / 100.0 * 0.9 } else { 0.9 + pct / 100.0 * 0.1 };
-                let what = if phase == 0 { "" } else { "Audio · " };
-                let detail = if pct >= 100.0 { "Finishing…".to_string() } else { format!("{what}{pct:.0}% · {speed} · {eta} left") };
+                let zh = crate::i18n::is_zh();
+                let what = if phase == 0 { "" } else if zh { "音频 · " } else { "Audio · " };
+                let detail = if pct >= 100.0 {
+                    if zh { "正在合成…".to_string() } else { "Finishing…".to_string() }
+                } else if zh {
+                    format!("{what}{pct:.0}% · {speed} · 剩余 {eta}")
+                } else {
+                    format!("{what}{pct:.0}% · {speed} · {eta} left")
+                };
                 progress(overall.min(0.99), &detail);
             } else if !line.starts_with('[') && !line.trim().is_empty() {
                 final_path = line.trim().to_string();
@@ -384,7 +395,11 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
         if !status.success() {
             let last = err.lines().rev().find(|l| l.contains("ERROR")).or(err.lines().last()).unwrap_or("yt-dlp failed").to_string();
             if last.contains("confirm you") && last.contains("bot") {
-                anyhow::bail!("YouTube asked for a bot check. Turn on \"Use IPv4 only\" in Settings → Network, or update yt-dlp.");
+                if crate::i18n::is_zh() {
+                    anyhow::bail!("YouTube 触发了人机验证。请使用「浏览器登录」连接账号，或在「设置 → 后端与网络」中开启“仅使用 IPv4”/切换代理后重试。");
+                } else {
+                    anyhow::bail!("YouTube asked for a bot check. Connect via Browser sign-in, or turn on \"Use IPv4 only\" in Settings → Network.");
+                }
             }
             anyhow::bail!("{}", last.trim_start_matches("ERROR: ").trim());
         }
@@ -425,12 +440,26 @@ pub fn open_external(id: &str, cx: &mut App) {
 pub fn open_external_at(id: &str, time: f64, cx: &mut App) {
     let custom = store::settings_snapshot().external_player.trim().to_string();
     let id = id.to_string();
-    toast(cx, "Opening in your video player…");
+    toast(cx, crate::i18n::t("Opening in your video player…"));
     cx.spawn(async move |cx| {
         let res = crate::ui::blocking(move || launch_external(&id, time, &custom)).await;
         let _ = cx.update(|cx| match res {
-            Ok(name) => toast(cx, format!("Playing in {name}. Keep Stream Tube open while it plays")),
-            Err(e) => toast(cx, format!("Couldn't open a video player: {e}")),
+            Ok(name) => toast(
+                cx,
+                if crate::i18n::is_zh() {
+                    format!("正在 {name} 中播放，播放期间请保持 Stream Tube 打开")
+                } else {
+                    format!("Playing in {name}. Keep Stream Tube open while it plays")
+                },
+            ),
+            Err(e) => toast(
+                cx,
+                if crate::i18n::is_zh() {
+                    format!("无法打开外部播放器：{e}")
+                } else {
+                    format!("Couldn't open a video player: {e}")
+                },
+            ),
         });
     })
     .detach();
@@ -456,6 +485,21 @@ pub fn detect_player() -> Option<(&'static str, String)> {
             let p = std::path::Path::new(&local).join("Programs").join("mpv").join("mpv.exe");
             if p.is_file() {
                 found.push(("mpv", p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for (label, path) in [
+            ("VLC", "/Applications/VLC.app/Contents/MacOS/VLC"),
+            ("IINA", "/Applications/IINA.app/Contents/MacOS/iina-cli"),
+            ("mpv", "/opt/homebrew/bin/mpv"),
+            ("mpv", "/usr/local/bin/mpv"),
+            ("VLC", "/opt/homebrew/bin/vlc"),
+            ("VLC", "/usr/local/bin/vlc"),
+        ] {
+            if std::path::Path::new(path).is_file() {
+                found.push((label, path.to_string()));
             }
         }
     }
@@ -508,7 +552,7 @@ fn launch_external(id: &str, time: f64, custom: &str) -> anyhow::Result<String> 
             cmd.arg(format!("--start-time={t}"));
         }
         cmd.arg(format!("--meta-title={title}")).arg(&video);
-    } else if lower.contains("celluloid") {
+    } else if lower.contains("celluloid") || lower.contains("iina") {
         if let Some(a) = &audio {
             cmd.arg(format!("--mpv-audio-file={a}"));
         }
@@ -580,10 +624,10 @@ pub fn delete_file(id: u64, cx: &mut App) {
     });
     if let Some(p) = path {
         match std::fs::remove_file(&p) {
-            Ok(()) => toast(cx, "Deleted from disk"),
+            Ok(()) => toast(cx, crate::i18n::t("Deleted from disk")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                toast(cx, format!("Could not delete: {e}"));
+                toast(cx, if crate::i18n::is_zh() { format!("删除失败：{e}") } else { format!("Could not delete: {e}") });
                 return;
             }
         }
@@ -621,7 +665,7 @@ pub fn open_file(path: &str, cx: &mut App) {
         let id = name.rsplit_once('[')?.1.split_once(']')?.0.to_string();
         resolve_output(path, &id)
     }) else {
-        toast(cx, "File not found (moved or deleted)");
+        toast(cx, crate::i18n::t("File not found (moved or deleted)"));
         return;
     };
     // the default app is launched off the UI thread; Explorer is the most
@@ -708,6 +752,7 @@ static PENDING: Mutex<Vec<(VideoItem, Option<String>)>> = Mutex::new(Vec::new())
 
 /// yt-dlp's FFmpeg builds: (repository, release, file). The Linux one is static,
 /// so it runs on any distribution.
+#[cfg(not(target_os = "macos"))]
 const FFMPEG_ASSET: (&str, &str, &str) = (
     "yt-dlp/FFmpeg-Builds",
     "tags/latest",
@@ -716,7 +761,7 @@ const FFMPEG_ASSET: (&str, &str, &str) = (
 
 /// Download sizes shown on the buttons that fetch the tools.
 pub const FFMPEG_SIZE: &str = if cfg!(windows) { "91 MB" } else { "158 MB" };
-pub const YTDLP_SIZE: &str = if cfg!(windows) { "24 MB" } else { "41 MB" };
+pub const YTDLP_SIZE: &str = if cfg!(windows) { "24 MB" } else if cfg!(target_os = "macos") { "34 MB" } else { "41 MB" };
 
 /// Downloads a file from a GitHub release into `dest`, and keeps it only if it
 /// matches the SHA-256 GitHub lists for it. `release` is "latest" or "tags/<tag>".
@@ -753,6 +798,11 @@ pub fn ffmpeg_path() -> Option<String> {
         cands.push(d.join(exe));
         cands.push(d.join("ffmpeg").join(exe));
     }
+    #[cfg(target_os = "macos")]
+    {
+        cands.push(std::path::PathBuf::from("/opt/homebrew/bin/ffmpeg"));
+        cands.push(std::path::PathBuf::from("/usr/local/bin/ffmpeg"));
+    }
     if let Some(p) = cands.into_iter().find(|p| p.is_file()) {
         return Some(p.to_string_lossy().into_owned());
     }
@@ -768,10 +818,17 @@ pub fn ffmpeg_path() -> Option<String> {
 
 /// Downloads FFmpeg into the data folder, then starts the downloads waiting for it.
 pub fn fetch_ffmpeg(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        toast(cx, crate::i18n::t("Install FFmpeg on macOS with: brew install ffmpeg"));
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     if FFMPEG_FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    toast(cx, "Downloading FFmpeg…");
+    toast(cx, crate::i18n::t("Downloading FFmpeg…"));
     cx.spawn(async move |cx| {
         let res = crate::ui::blocking(|| -> anyhow::Result<()> {
             let dir = ffmpeg_dir();
@@ -817,30 +874,41 @@ pub fn fetch_ffmpeg(cx: &mut App) {
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {
-                    toast(cx, "FFmpeg is ready");
+                    toast(cx, crate::i18n::t("FFmpeg is ready"));
                     for (v, f) in pending {
                         start(v, f, cx);
                     }
                 }
-                Err(e) => toast(cx, format!("FFmpeg download failed: {e}")),
+                Err(e) => toast(cx, if crate::i18n::is_zh() { format!("FFmpeg 下载失败：{e}") } else { format!("FFmpeg download failed: {e}") }),
             }
         });
     })
     .detach();
+    }
 }
 
 // ── yt-dlp (the standalone build, kept in the data folder) ──
 
 static YTDLP_FETCHING: AtomicBool = AtomicBool::new(false);
 
-const YTDLP_ASSET: (&str, &str, &str) = ("yt-dlp/yt-dlp", "latest", if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp_linux" });
+const YTDLP_ASSET: (&str, &str, &str) = (
+    "yt-dlp/yt-dlp",
+    "latest",
+    if cfg!(windows) {
+        "yt-dlp.exe"
+    } else if cfg!(target_os = "macos") {
+        "yt-dlp_macos"
+    } else {
+        "yt-dlp_linux"
+    },
+);
 
 /// Downloads yt-dlp into the data folder, then starts the downloads waiting for it.
 pub fn fetch_ytdlp(cx: &mut App) {
     if YTDLP_FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    toast(cx, "Downloading yt-dlp…");
+    toast(cx, crate::i18n::t("Downloading yt-dlp…"));
     cx.spawn(async move |cx| {
         let res = crate::ui::blocking(|| -> anyhow::Result<()> {
             let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
@@ -866,12 +934,12 @@ pub fn fetch_ytdlp(cx: &mut App) {
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {
-                    toast(cx, "yt-dlp is ready");
+                    toast(cx, crate::i18n::t("yt-dlp is ready"));
                     for (v, f) in pending {
                         start(v, f, cx);
                     }
                 }
-                Err(e) => toast(cx, format!("yt-dlp download failed: {e}")),
+                Err(e) => toast(cx, if crate::i18n::is_zh() { format!("yt-dlp 下载失败：{e}") } else { format!("yt-dlp download failed: {e}") }),
             }
         });
     })

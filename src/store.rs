@@ -19,6 +19,8 @@ pub struct Settings {
     // Region
     pub region: String,
     pub language: String,
+    /// Interface language: "auto" | "en" | "zh-CN"
+    pub ui_language: String,
     // Backend
     pub stream_backend: String,
     /// Linux: "auto", "x11" or "wayland" (see display.rs)
@@ -144,6 +146,7 @@ impl Default for Settings {
             grid_columns: 0,
             region: "US".into(),
             language: "en".into(),
+            ui_language: "auto".into(),
             stream_backend: "auto".into(),
             display_server: "auto".into(),
             ytdlp_path: String::new(),
@@ -231,7 +234,17 @@ impl Default for Settings {
 fn settings_lock() -> &'static RwLock<Arc<Settings>> {
     static S: OnceLock<RwLock<Arc<Settings>>> = OnceLock::new();
     S.get_or_init(|| {
-        let mut s: Settings = load_setting_json("settings").unwrap_or_default();
+        let mut s: Settings = match load_setting_json("settings") {
+            Some(s) => s,
+            None => {
+                let mut s = Settings::default();
+                if crate::i18n::detect_system_lang() == crate::i18n::Lang::ZhCn {
+                    s.language = "zh-CN".into();
+                    s.captions_lang = "zh-CN".into();
+                }
+                s
+            }
+        };
         normalize_settings(&mut s);
         RwLock::new(Arc::new(s))
     })
@@ -272,9 +285,72 @@ pub fn mpv_http_proxy(p: &str) -> bool {
     p.starts_with("http://") || p.starts_with("https://")
 }
 
+/// Parses `scutil --proxy` output into an HTTP or SOCKS proxy URL.
+pub fn parse_scutil_proxy(output: &str) -> Option<String> {
+    let mut vals: HashMap<&str, &str> = HashMap::new();
+    for line in output.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            vals.insert(k.trim(), v.trim());
+        }
+    }
+    let build = |scheme: &str, enable: &str, host: &str, port: &str| -> Option<String> {
+        if vals.get(enable).copied() != Some("1") {
+            return None;
+        }
+        let h = vals.get(host).copied()?.trim();
+        let p = vals.get(port).copied()?.trim();
+        if h.is_empty() || p.is_empty() || p == "0" {
+            return None;
+        }
+        Some(format!("{scheme}://{h}:{p}"))
+    };
+    build("http", "HTTPSEnable", "HTTPSProxy", "HTTPSPort")
+        .or_else(|| build("http", "HTTPEnable", "HTTPProxy", "HTTPPort"))
+        .or_else(|| build("socks5", "SOCKSEnable", "SOCKSProxy", "SOCKSPort"))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_system_proxy() -> Option<String> {
+    static CACHE: OnceLock<Mutex<Option<(Option<String>, std::time::Instant)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((cached, at)) = lock.lock().clone() {
+        if at.elapsed() < std::time::Duration::from_secs(15) {
+            return cached;
+        }
+    }
+    let detected = std::process::Command::new("scutil")
+        .arg("--proxy")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_scutil_proxy(&String::from_utf8_lossy(&o.stdout)));
+    *lock.lock() = Some((detected.clone(), std::time::Instant::now()));
+    detected
+}
+
 pub fn proxy_setting() -> Option<String> {
-    let p = settings_snapshot().proxy.clone();
-    (!p.trim().is_empty()).then_some(p)
+    let p = settings_snapshot().proxy.trim().to_string();
+    if !p.is_empty() {
+        return Some(p);
+    }
+    for var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        if let Ok(v) = std::env::var(var) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos_system_proxy();
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+pub fn network_config_key() -> (Option<String>, bool) {
+    (proxy_setting(), settings_snapshot().ipv4_only)
 }
 
 pub fn data_dir() -> PathBuf {
@@ -310,6 +386,8 @@ fn db() -> &'static Mutex<Connection> {
         let conn = Connection::open(data_dir().join("streamtube.db")).expect("open db");
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
              CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS subscriptions (channel_id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT, added_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL);
@@ -376,18 +454,33 @@ pub struct Subscription {
     pub avatar: Option<String>,
 }
 
+fn subs_cache() -> &'static RwLock<Option<Vec<Subscription>>> {
+    static C: OnceLock<RwLock<Option<Vec<Subscription>>>> = OnceLock::new();
+    C.get_or_init(|| RwLock::new(None))
+}
+
 pub fn subscriptions() -> Vec<Subscription> {
-    let conn = db().lock();
-    let mut st = conn
-        .prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY name COLLATE NOCASE")
-        .unwrap();
-    st.query_map([], |r| Ok(Subscription { channel_id: r.get(0)?, name: r.get(1)?, avatar: r.get(2)? }))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect()
+    if let Some(cached) = subs_cache().read().as_ref() {
+        return cached.clone();
+    }
+    let list: Vec<Subscription> = {
+        let conn = db().lock();
+        let mut st = conn
+            .prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY name COLLATE NOCASE")
+            .unwrap();
+        st.query_map([], |r| Ok(Subscription { channel_id: r.get(0)?, name: r.get(1)?, avatar: r.get(2)? }))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    };
+    *subs_cache().write() = Some(list.clone());
+    list
 }
 
 pub fn is_subscribed(channel_id: &str) -> bool {
+    if let Some(cached) = subs_cache().read().as_ref() {
+        return cached.iter().any(|s| s.channel_id == channel_id);
+    }
     db().lock()
         .query_row("SELECT 1 FROM subscriptions WHERE channel_id=?1", [channel_id], |_| Ok(()))
         .optional()
@@ -397,18 +490,24 @@ pub fn is_subscribed(channel_id: &str) -> bool {
 }
 
 pub fn subscribe(channel_id: &str, name: &str, avatar: Option<&str>) {
-    let _ = db().lock().execute(
-        "INSERT INTO subscriptions(channel_id, name, avatar, added_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(channel_id) DO UPDATE SET name=excluded.name, avatar=COALESCE(excluded.avatar, avatar)",
-        params![channel_id, name, avatar, crate::api::json::now()],
-    );
+    {
+        let _ = db().lock().execute(
+            "INSERT INTO subscriptions(channel_id, name, avatar, added_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(channel_id) DO UPDATE SET name=excluded.name, avatar=COALESCE(excluded.avatar, avatar)",
+            params![channel_id, name, avatar, crate::api::json::now()],
+        );
+    }
+    *subs_cache().write() = None;
 }
 
 pub fn unsubscribe(channel_id: &str) {
-    let conn = db().lock();
-    let _ = conn.execute("DELETE FROM subscriptions WHERE channel_id=?1", [channel_id]);
-    let _ = conn.execute("DELETE FROM profile_channels WHERE channel_id=?1", [channel_id]);
-    let _ = conn.execute("DELETE FROM feed_cache WHERE channel_id=?1", [channel_id]);
+    {
+        let conn = db().lock();
+        let _ = conn.execute("DELETE FROM subscriptions WHERE channel_id=?1", [channel_id]);
+        let _ = conn.execute("DELETE FROM profile_channels WHERE channel_id=?1", [channel_id]);
+        let _ = conn.execute("DELETE FROM feed_cache WHERE channel_id=?1", [channel_id]);
+    }
+    *subs_cache().write() = None;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -626,47 +725,69 @@ pub struct LocalPlaylist {
     pub thumbnail: Option<String>,
 }
 
+fn playlists_cache() -> &'static RwLock<Option<Vec<LocalPlaylist>>> {
+    static C: OnceLock<RwLock<Option<Vec<LocalPlaylist>>>> = OnceLock::new();
+    C.get_or_init(|| RwLock::new(None))
+}
+
 pub fn playlists() -> Vec<LocalPlaylist> {
-    let conn = db().lock();
-    let mut st = conn
-        .prepare(
-            "SELECT p.id, p.name, p.protected, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id=p.id),
-                    (SELECT json FROM playlist_items i WHERE i.playlist_id=p.id ORDER BY position LIMIT 1)
-             FROM playlists p ORDER BY p.protected DESC, p.created_at",
-        )
-        .unwrap();
-    st.query_map([], |r| {
-        let j: Option<String> = r.get(4)?;
-        Ok(LocalPlaylist {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            protected: r.get::<_, i64>(2)? != 0,
-            count: r.get::<_, i64>(3)? as usize,
-            thumbnail: j.and_then(|j| serde_json::from_str::<VideoItem>(&j).ok()).map(|v| v.thumbnail),
+    if let Some(cached) = playlists_cache().read().as_ref() {
+        return cached.clone();
+    }
+    let list: Vec<LocalPlaylist> = {
+        let conn = db().lock();
+        let mut st = conn
+            .prepare(
+                "SELECT p.id, p.name, p.protected, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id=p.id),
+                        (SELECT json FROM playlist_items i WHERE i.playlist_id=p.id ORDER BY position LIMIT 1)
+                 FROM playlists p ORDER BY p.protected DESC, p.created_at",
+            )
+            .unwrap();
+        st.query_map([], |r| {
+            let j: Option<String> = r.get(4)?;
+            Ok(LocalPlaylist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                protected: r.get::<_, i64>(2)? != 0,
+                count: r.get::<_, i64>(3)? as usize,
+                thumbnail: j.and_then(|j| serde_json::from_str::<VideoItem>(&j).ok()).map(|v| v.thumbnail),
+            })
         })
-    })
-    .unwrap()
-    .filter_map(Result::ok)
-    .collect()
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect()
+    };
+    *playlists_cache().write() = Some(list.clone());
+    list
 }
 
 pub fn playlist_create(name: &str) -> i64 {
-    let conn = db().lock();
-    let _ = conn.execute(
-        "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
-        params![name, crate::api::json::now()],
-    );
-    conn.last_insert_rowid()
+    let id = {
+        let conn = db().lock();
+        let _ = conn.execute(
+            "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
+            params![name, crate::api::json::now()],
+        );
+        conn.last_insert_rowid()
+    };
+    *playlists_cache().write() = None;
+    id
 }
 
 pub fn playlist_rename(id: i64, name: &str) {
-    let _ = db().lock().execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]);
+    {
+        let _ = db().lock().execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]);
+    }
+    *playlists_cache().write() = None;
 }
 
 pub fn playlist_delete(id: i64) {
-    let conn = db().lock();
-    let _ = conn.execute("DELETE FROM playlists WHERE id=?1 AND protected=0", [id]);
-    let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id=?1", [id]);
+    {
+        let conn = db().lock();
+        let _ = conn.execute("DELETE FROM playlists WHERE id=?1 AND protected=0", [id]);
+        let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id=?1", [id]);
+    }
+    *playlists_cache().write() = None;
 }
 
 pub fn playlist_items(id: i64) -> Vec<VideoItem> {
@@ -682,23 +803,29 @@ pub fn playlist_items(id: i64) -> Vec<VideoItem> {
 }
 
 pub fn playlist_add(id: i64, v: &VideoItem) {
-    let conn = db().lock();
-    let pos: i64 = conn
-        .query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_items WHERE playlist_id=?1", [id], |r| r.get(0))
-        .unwrap_or(0);
-    if let Ok(j) = serde_json::to_string(v) {
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO playlist_items VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, v.id, j, crate::api::json::now(), pos],
-        );
+    {
+        let conn = db().lock();
+        let pos: i64 = conn
+            .query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_items WHERE playlist_id=?1", [id], |r| r.get(0))
+            .unwrap_or(0);
+        if let Ok(j) = serde_json::to_string(v) {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO playlist_items VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, v.id, j, crate::api::json::now(), pos],
+            );
+        }
     }
+    *playlists_cache().write() = None;
 }
 
 pub fn playlist_remove(id: i64, video_id: &str) {
-    let _ = db().lock().execute(
-        "DELETE FROM playlist_items WHERE playlist_id=?1 AND video_id=?2",
-        params![id, video_id],
-    );
+    {
+        let _ = db().lock().execute(
+            "DELETE FROM playlist_items WHERE playlist_id=?1 AND video_id=?2",
+            params![id, video_id],
+        );
+    }
+    *playlists_cache().write() = None;
 }
 
 pub fn playlist_contains(id: i64, video_id: &str) -> bool {
@@ -724,13 +851,16 @@ pub fn playlist_move(id: i64, video_id: &str, delta: i64) {
     }
     let mut ids: Vec<String> = items.iter().map(|v| v.id.clone()).collect();
     ids.swap(idx, target as usize);
-    let conn = db().lock();
-    for (i, vid) in ids.iter().enumerate() {
-        let _ = conn.execute(
-            "UPDATE playlist_items SET position=?3 WHERE playlist_id=?1 AND video_id=?2",
-            params![id, vid, i as i64],
-        );
+    {
+        let conn = db().lock();
+        for (i, vid) in ids.iter().enumerate() {
+            let _ = conn.execute(
+                "UPDATE playlist_items SET position=?3 WHERE playlist_id=?1 AND video_id=?2",
+                params![id, vid, i as i64],
+            );
+        }
     }
+    *playlists_cache().write() = None;
 }
 
 pub fn saved_playlists() -> Vec<crate::api::types::PlaylistItem> {
@@ -823,4 +953,25 @@ pub fn rating(video_id: &str) -> i8 {
 
 pub fn set_rating(video_id: &str, r: i8) {
     kv_set(&format!("rating:{video_id}"), &r.to_string());
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::parse_scutil_proxy;
+
+    #[test]
+    fn parses_scutil_proxy_outputs() {
+        let https_first = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7891\n  HTTPSProxy : 127.0.0.1\n  SOCKSEnable : 1\n  SOCKSPort : 7892\n  SOCKSProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy(https_first).as_deref(), Some("http://127.0.0.1:7891"));
+
+        let http_only = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 8080\n  HTTPProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy(http_only).as_deref(), Some("http://127.0.0.1:8080"));
+
+        let socks_only = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy(socks_only).as_deref(), Some("socks5://127.0.0.1:1080"));
+
+        let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy(disabled), None);
+        assert_eq!(parse_scutil_proxy("<dictionary> {\n}"), None);
+    }
 }

@@ -200,7 +200,7 @@ impl Player {
             ("framedrop", "vo"),
         ];
         let opts: Vec<(&str, &str)> = opts.into_iter().collect();
-        let proxy = s.proxy.clone();
+        let proxy = crate::store::proxy_setting().unwrap_or_default();
         let mut opts_owned: Vec<(String, String)> = opts.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         // normal videos reach mpv through the app's local stream proxy, which already
         // uses the user's proxy; mpv itself only fetches live streams directly, and can
@@ -242,7 +242,11 @@ impl Player {
                 Some(m)
             }
             Err(e) => {
-                self.init_error = Some(format!("Could not start the video engine (libmpv): {e}"));
+                self.init_error = Some(if crate::i18n::is_zh() {
+                    format!("无法启动视频引擎 (libmpv)：{e}")
+                } else {
+                    format!("Could not start the video engine (libmpv): {e}")
+                });
                 None
             }
         }
@@ -303,7 +307,11 @@ impl Player {
                             self.fallback_to_ytdlp(cx);
                         } else {
                             self.loading = false;
-                            self.error = Some(format!("Playback error: {e}"));
+                            self.error = Some(if crate::i18n::is_zh() {
+                                format!("播放出错：{e}")
+                            } else {
+                                format!("Playback error: {e}")
+                            });
                         }
                     }
                 }
@@ -422,7 +430,7 @@ impl Player {
                     if s.sb_notify {
                         let weak = cx.entity().downgrade();
                         let mut actions: Vec<(SharedString, Arc<dyn Fn(&mut Window, &mut App)>)> = vec![(
-                            "Unskip".into(),
+                            crate::i18n::t("Unskip").into(),
                             Arc::new(move |_, cx: &mut App| {
                                 if let Some(p) = weak.upgrade() {
                                     p.update(cx, |p, _| p.seek_to(back_to));
@@ -430,7 +438,7 @@ impl Player {
                             }),
                         )];
                         if !s.sb_user_id.is_empty() {
-                            for (label, up) in [("Upvote", true), ("Downvote", false)] {
+                            for (label, up) in [(crate::i18n::t("Upvote"), true), (crate::i18n::t("Downvote"), false)] {
                                 let (server, uuid, user) = (s.sponsorblock_server.clone(), seg.uuid.clone(), s.sb_user_id.clone());
                                 actions.push((
                                     label.into(),
@@ -439,8 +447,8 @@ impl Player {
                                         cx.spawn(async move |cx| {
                                             let res = crate::ui::blocking(move || services::sponsor_vote(&server, &uuid, &user, up)).await;
                                             let _ = cx.update(|cx| match res {
-                                                Ok(()) => toast(cx, "Thanks for voting"),
-                                                Err(e) => toast(cx, format!("Vote failed: {e}")),
+                                                Ok(()) => toast(cx, crate::i18n::t("Thanks for voting")),
+                                                Err(e) => toast(cx, if crate::i18n::is_zh() { format!("投票失败：{e}") } else { format!("Vote failed: {e}") }),
                                             });
                                         })
                                         .detach();
@@ -448,7 +456,9 @@ impl Player {
                                 ));
                             }
                         }
-                        crate::ui::toast_with_actions(cx, format!("Skipped {}", services::sponsor_category_name(&seg.category)), actions);
+                        let cat_name = crate::i18n::sb_category(&seg.category, services::sponsor_category_name(&seg.category));
+                        let msg = if crate::i18n::is_zh() { format!("已跳过{cat_name}") } else { format!("Skipped {cat_name}") };
+                        crate::ui::toast_with_actions(cx, msg, actions);
                     }
                 }
                 "ask" => prompt = Some(seg.clone()),
@@ -528,29 +538,36 @@ impl Player {
         if s.annotations {
             self.load_annotations(cx);
         }
+        if s.sponsorblock {
+            let id_sb = id.clone();
+            let sb = s.clone();
+            cx.spawn(async move |this, cx| {
+                let segs = blocking(move || {
+                    let cats: Vec<String> = sb
+                        .sb_actions
+                        .iter()
+                        .filter(|(_, a)| a.as_str() != "off")
+                        .map(|(c, _)| c.clone())
+                        .collect();
+                    services::sponsor_segments(&id_sb, &sb.sponsorblock_server, &cats).unwrap_or_default()
+                })
+                .await;
+                let _ = this.update(cx, |p, cx| {
+                    if p.load_serial == serial {
+                        p.segments = segs;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             let id2 = id.clone();
-            let streams_fut = blocking(move || streams::get_streams(&id2));
-            let id3 = id.clone();
-            let sb = s.clone();
-            let seg_fut = blocking(move || {
-                if !sb.sponsorblock {
-                    return Vec::new();
-                }
-                let cats: Vec<String> = sb
-                    .sb_actions
-                    .iter()
-                    .filter(|(_, a)| a.as_str() != "off")
-                    .map(|(c, _)| c.clone())
-                    .collect();
-                services::sponsor_segments(&id3, &sb.sponsorblock_server, &cats).unwrap_or_default()
-            });
-            let (res, segs) = futures::join!(streams_fut, seg_fut);
+            let res = blocking(move || streams::get_streams(&id2)).await;
             let _ = this.update(cx, |p, cx| {
                 if p.load_serial != serial {
                     return;
                 }
-                p.segments = segs;
                 match res {
                     Ok(info) => {
                         let info = Arc::new(info);
@@ -645,7 +662,11 @@ impl Player {
                     }
                     Err(e) => {
                         p.loading = false;
-                        p.error = Some(format!("Could not play this video: {e}"));
+                        p.error = Some(if crate::i18n::is_zh() {
+                            format!("无法播放该视频：{e}")
+                        } else {
+                            format!("Could not play this video: {e}")
+                        });
                     }
                 }
                 cx.notify();
@@ -673,7 +694,7 @@ impl Player {
             }
         };
         let Some(src) = src else {
-            self.error = Some("No playable stream found".into());
+            self.error = Some(crate::i18n::t("No playable stream found").into());
             self.loading = false;
             return;
         };
@@ -863,59 +884,64 @@ impl Player {
 
     /// Playback details for the "Stats for nerds" overlay, read from mpv.
     pub fn stats(&self) -> Vec<(&'static str, String)> {
+        use crate::i18n::{is_zh, t};
         let Some(m) = &self.mpv else { return Vec::new() };
         let f = |k: &str| m.get_f64(k);
         let st = |k: &str| m.get_string(k).filter(|s| !s.is_empty());
         let mut out: Vec<(&'static str, String)> = Vec::new();
         if let Some(v) = &self.video {
             let source = self.streams.as_ref().map(|s| s.source).unwrap_or("");
-            out.push(("Video ID", if source.is_empty() { v.id.clone() } else { format!("{}  ·  via {source}", v.id) }));
+            out.push((t("Video ID"), if source.is_empty() { v.id.clone() } else { format!("{}  ·  via {source}", v.id) }));
         }
         if !self.audio_only {
             let (w, h) = (f("video-params/w").unwrap_or(0.0), f("video-params/h").unwrap_or(0.0));
             let fps = f("container-fps").or_else(|| f("estimated-vf-fps")).unwrap_or(0.0);
             if w > 0.0 {
-                out.push(("Resolution", format!("{w:.0}x{h:.0}@{fps:.0}")));
+                out.push((t("Resolution"), format!("{w:.0}x{h:.0}@{fps:.0}")));
             }
             let dropped = f("frame-drop-count").unwrap_or(0.0) + f("decoder-frame-drop-count").unwrap_or(0.0);
             let shown = f("estimated-frame-number").unwrap_or(0.0);
-            out.push(("Frames", format!("{dropped:.0} dropped of {shown:.0}")));
+            out.push((
+                t("Frames"),
+                if is_zh() { format!("总帧数 {shown:.0} / 丢帧 {dropped:.0}") } else { format!("{dropped:.0} dropped of {shown:.0}") },
+            ));
             if let Some(c) = st("video-codec") {
                 let pf = st("video-params/hw-pixelformat").or_else(|| st("video-params/pixelformat")).unwrap_or_default();
-                out.push(("Video codec", if pf.is_empty() { c } else { format!("{c}  ·  {pf}") }));
+                out.push((t("Video codec"), if pf.is_empty() { c } else { format!("{c}  ·  {pf}") }));
             }
-            let hw = st("hwdec-current").filter(|s| s != "no").unwrap_or_else(|| "off (software)".into());
-            out.push(("Hardware decoding", hw));
+            let hw = st("hwdec-current").filter(|s| s != "no").unwrap_or_else(|| if is_zh() { "关闭（软件解码）".into() } else { "off (software)".into() });
+            out.push((t("Hardware decoding"), hw));
             let color = [st("video-params/colormatrix"), st("video-params/primaries"), st("video-params/gamma")].into_iter().flatten().collect::<Vec<_>>();
             if !color.is_empty() {
-                out.push(("Color", color.join(" / ")));
+                out.push((t("Color"), color.join(" / ")));
             }
         }
         if let Some(c) = st("audio-codec-name").or_else(|| st("audio-codec")) {
             let rate = f("audio-params/samplerate").map(|r| format!("  ·  {:.1} kHz", r / 1000.0)).unwrap_or_default();
             let ch = f("audio-params/channel-count").map(|c| format!("  ·  {c:.0} ch")).unwrap_or_default();
-            out.push(("Audio codec", format!("{c}{rate}{ch}")));
+            out.push((t("Audio codec"), format!("{c}{rate}{ch}")));
         }
         let kbps = |k: &str| f(k).filter(|b| *b > 0.0).map(|b| format!("{:.0} kbps", b / 1000.0));
         let rates = [kbps("video-bitrate").map(|v| format!("video {v}")), kbps("audio-bitrate").map(|a| format!("audio {a}"))].into_iter().flatten().collect::<Vec<_>>();
         if !rates.is_empty() {
-            out.push(("Bitrate", rates.join("  ·  ")));
+            out.push((t("Bitrate"), rates.join("  ·  ")));
         }
         if let Some(b) = f("demuxer-cache-duration") {
-            out.push(("Buffer health", format!("{b:.2} s")));
+            out.push((t("Buffer health"), format!("{b:.2} s")));
         }
         if let Some(sp) = f("cache-speed") {
-            out.push(("Connection speed", format!("{:.0} Kbps", sp * 8.0 / 1000.0)));
+            out.push((t("Connection speed"), format!("{:.0} Kbps", sp * 8.0 / 1000.0)));
         }
         if let Some(mb) = m.get_f64("demuxer-cache-state/fw-bytes") {
-            out.push(("Buffered data", format!("{:.1} MB", mb / 1048576.0)));
+            out.push((t("Buffered data"), format!("{:.1} MB", mb / 1048576.0)));
         }
-        out.push(("Volume", format!("{:.0}%{}", self.volume, if self.muted { " (muted)" } else { "" })));
-        out.push(("Speed", format!("{:.2}x", self.speed)));
+        let muted_tag = if self.muted { if is_zh() { "（已静音）" } else { " (muted)" } } else { "" };
+        out.push((t("Volume"), format!("{:.0}%{muted_tag}", self.volume)));
+        out.push((t("Speed"), format!("{:.2}x", self.speed)));
         if let Some(a) = f("avsync") {
-            out.push(("A/V sync", format!("{:+.1} ms", a * 1000.0)));
+            out.push((t("A/V sync"), format!("{:+.1} ms", a * 1000.0)));
         }
-        out.push(("Position", format!("{:.1} / {:.1} s", self.time, self.duration)));
+        out.push((t("Position"), format!("{:.1} / {:.1} s", self.time, self.duration)));
         out
     }
 
@@ -1030,7 +1056,14 @@ impl Player {
             );
             let path = dir.join(name);
             let _ = m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
-            toast(cx, format!("Screenshot saved to {}", path.display()));
+            toast(
+                cx,
+                if crate::i18n::is_zh() {
+                    format!("截图已保存至 {}", path.display())
+                } else {
+                    format!("Screenshot saved to {}", path.display())
+                },
+            );
         }
     }
 
@@ -1122,6 +1155,14 @@ pub fn caption_font(key: &str) -> &'static str {
             "mono" => "Consolas",
             "casual" => "Comic Sans MS",
             _ => "Segoe UI",
+        }
+    } else if cfg!(target_os = "macos") {
+        match key {
+            "serif" => "Georgia",
+            "mono" => "Menlo",
+            "casual" => "Chalkboard SE",
+            _ if crate::i18n::is_zh() => "PingFang SC",
+            _ => "Helvetica Neue",
         }
     } else {
         match key {

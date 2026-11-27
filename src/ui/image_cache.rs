@@ -4,11 +4,51 @@
 //! browsing for a while grows memory without limit. This cache keeps recently
 //! shown images and frees the rest whenever the user moves to another page.
 use gpui_kit::*;
+use parking_lot::{Condvar, Mutex};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+type ImageJob = (String, futures::channel::oneshot::Sender<anyhow::Result<Arc<RenderImage>>>);
+
+struct ImagePool {
+    queue: Mutex<VecDeque<ImageJob>>,
+    cv: Condvar,
+}
+
+fn image_pool() -> &'static ImagePool {
+    static POOL: OnceLock<&'static ImagePool> = OnceLock::new();
+    *POOL.get_or_init(|| {
+        let pool: &'static ImagePool = Box::leak(Box::new(ImagePool {
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+        }));
+        // Dedicated bounded OS thread pool for blocking image HTTP + decoding so
+        // GPUI's background_executor stays responsive for UI timers and animations.
+        const WORKERS: usize = 8;
+        for i in 0..WORKERS {
+            let _ = std::thread::Builder::new()
+                .name(format!("img-worker-{i}"))
+                .spawn(move || loop {
+                    let job = {
+                        let mut q = pool.queue.lock();
+                        while q.is_empty() {
+                            pool.cv.wait(&mut q);
+                        }
+                        q.pop_front()
+                    };
+                    if let Some((url, tx)) = job {
+                        if !tx.is_canceled() {
+                            let _ = tx.send(fetch_decode(&url));
+                        }
+                    }
+                });
+        }
+        pool
+    })
+}
 
 /// Web images are decoded no larger than this (Shorts covers come as 1080x1920,
 /// but are never drawn that big); every image stays decoded in memory.
@@ -59,10 +99,19 @@ impl Slot {
             _ => return Slot::Gpui(ImageCacheItem::new(resource, cx)),
         };
         let state = Rc::new(RefCell::new(Own::Loading(HashSet::default())));
-        let work = cx.background_executor().spawn(async move { fetch_decode(&url) });
+        let (tx, rx) = futures::channel::oneshot::channel();
+        {
+            let pool = image_pool();
+            pool.queue.lock().push_back((url, tx));
+            pool.cv.notify_one();
+        }
         let weak = Rc::downgrade(&state);
         let task = cx.spawn(async move |cx| {
-            let result = work.await.map_err(|e| ImageCacheError::Other(Arc::new(e)));
+            let res = match rx.await {
+                Ok(r) => r,
+                Err(_) => Err(anyhow::anyhow!("image worker cancelled")),
+            };
+            let result = res.map_err(|e| ImageCacheError::Other(Arc::new(e)));
             let Some(state) = weak.upgrade() else { return };
             let prev = std::mem::replace(&mut *state.borrow_mut(), Own::Done(result));
             if let Own::Loading(views) = prev {
@@ -79,7 +128,7 @@ impl Slot {
 
 /// Downloads an image and decodes it (BGRA, like gpui), shrinking oversized ones.
 fn fetch_decode(url: &str) -> anyhow::Result<Arc<RenderImage>> {
-    let bytes = crate::api::http::get_bytes(url, &[])?;
+    let bytes = crate::api::http::get_bytes_fast(url, &[])?;
     if let Some(frames) = animated(&bytes) {
         return Ok(Arc::new(RenderImage::new(frames)));
     }

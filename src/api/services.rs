@@ -53,7 +53,7 @@ pub fn sponsor_segments(video_id: &str, server: &str, categories: &[String]) -> 
         sha_prefix(video_id),
         http::urlencode(&cats)
     );
-    let (status, v) = http::get_json_status(&url)?;
+    let (status, v) = http::get_json_status_fast(&url)?;
     if status == 404 {
         return Ok(Vec::new());
     }
@@ -119,7 +119,7 @@ pub fn dearrow_branding(video_id: &str) -> Option<Branding> {
         return b;
     }
     let url = format!("https://sponsor.ajay.app/api/branding/{}", sha_prefix(video_id));
-    let res = http::get_json(&url).ok().and_then(|v| {
+    let res = http::get_json_fast(&url).ok().and_then(|v| {
         let e = v.get(video_id)?;
         let title = e
             .get("titles")
@@ -159,7 +159,7 @@ pub struct Votes {
 }
 
 pub fn ryd_votes(video_id: &str) -> Result<Votes> {
-    let v = http::get_json(&format!("https://returnyoutubedislikeapi.com/votes?videoId={video_id}"))?;
+    let v = http::get_json_fast(&format!("https://returnyoutubedislikeapi.com/votes?videoId={video_id}"))?;
     Ok(Votes {
         likes: v.get("likes").and_then(Value::as_u64).unwrap_or(0),
         dislikes: v.get("dislikes").and_then(Value::as_u64).unwrap_or(0),
@@ -291,7 +291,7 @@ pub struct SbUserInfo {
 
 pub fn sponsor_user_info(server: &str, private_id: &str) -> Result<SbUserInfo> {
     let url = format!("{}/api/userInfo?userID={}", server.trim_end_matches('/'), http::urlencode(private_id));
-    let (status, v) = http::get_json_status(&url)?;
+    let (status, v) = http::get_json_status_fast(&url)?;
     if status == 404 {
         // a fresh ID that never submitted anything
         return Ok(SbUserInfo::default());

@@ -79,7 +79,7 @@ impl PlaylistPage {
     }
 
     fn make_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search in playlist"));
+        let f = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder(crate::i18n::t("Search in playlist")));
         cx.observe(&f, |_, _, cx| cx.notify()).detach();
         self.filter = Some(f);
     }
@@ -131,8 +131,8 @@ impl PlaylistPage {
             self.title = pl.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Playlist".into());
             self.protected = pl.as_ref().map(|p| p.protected).unwrap_or(false);
             let items = store::playlist_items(id);
-            self.count_text = Some(format!("{} videos", items.len()));
-            self.owner = Some(("You".into(), None));
+            self.count_text = Some(if crate::i18n::is_zh() { format!("{} 个视频", items.len()) } else { format!("{} videos", items.len()) });
+            self.owner = Some((crate::i18n::t("You").into(), None));
             self.videos = Load::Ready(items);
         }
     }
@@ -196,6 +196,7 @@ impl PlaylistPage {
 
 impl Render for PlaylistPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::i18n::{builtin_playlist, is_zh, t};
         let p = pal(cx);
         let has_more = self.continuation.is_some();
         maybe_load_more(&self.scroll, &mut self.loading_more, has_more, cx, |this, cx| this.load_more(cx));
@@ -205,6 +206,13 @@ impl Render for PlaylistPage {
         let remote_info = self.info.clone();
         let saved = remote_info.as_ref().map(|i| store::is_playlist_saved(&i.id)).unwrap_or(false);
         let owner = self.owner.clone();
+        let display_title = if local_id.is_some() {
+            builtin_playlist(&self.title).to_string()
+        } else if self.title == "Playlist" {
+            t("Playlist").to_string()
+        } else {
+            self.title.clone()
+        };
         let header = div()
             .flex()
             .flex_col()
@@ -223,7 +231,7 @@ impl Render for PlaylistPage {
                     .bg(p.surface)
                     .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().object_fit(ObjectFit::Cover))),
             )
-            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(p.text).child(self.title.clone()))
+            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(p.text).child(display_title))
             .when_some(owner, |d, (name, cid)| {
                 d.child(
                     div()
@@ -242,8 +250,12 @@ impl Render for PlaylistPage {
             })
             .child({
                 let total: u64 = videos.iter().filter_map(|v| v.duration_secs).sum();
-                let count = self.count_text.clone().unwrap_or_else(|| format!("{} videos", videos.len()));
-                let dur = if total >= 3600 { format!("{} h {} min", total / 3600, (total % 3600) / 60) } else if total > 0 { format!("{} min", total / 60) } else { String::new() };
+                let count = self.count_text.clone().unwrap_or_else(|| if is_zh() { format!("{} 个视频", videos.len()) } else { format!("{} videos", videos.len()) });
+                let dur = if is_zh() {
+                    if total >= 3600 { format!("{} 小时 {} 分钟", total / 3600, (total % 3600) / 60) } else if total > 0 { format!("{} 分钟", total / 60) } else { String::new() }
+                } else {
+                    if total >= 3600 { format!("{} h {} min", total / 3600, (total % 3600) / 60) } else if total > 0 { format!("{} min", total / 60) } else { String::new() }
+                };
                 div().flex().gap_2().text_xs().text_color(p.text2).child(count).when(!dur.is_empty(), |d| d.child("•").child(dur))
             })
             .child(
@@ -263,20 +275,20 @@ impl Render for PlaylistPage {
                         d.child(
                             icon_button("pl-save", if saved { "bookmark-check" } else { "bookmark-plus" }, cx).bg(p.chip).on_click(move |_, _, cx| {
                                 store::save_playlist(&info, !saved);
-                                toast(cx, if saved { "Removed from library" } else { "Saved to library" });
+                                toast(cx, t(if saved { "Removed from library" } else { "Saved to library" }));
                                 cx.refresh_windows();
                             }),
                         )
                     })
                     .when_some(local_id.filter(|_| !self.protected), |d, id| {
                         d.child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
-                            prompt_text("Rename playlist", "Name", window, cx, move |name, _, cx| {
+                            prompt_text(t("Rename playlist"), t("Name"), window, cx, move |name, _, cx| {
                                 store::playlist_rename(id, &name);
                                 cx.refresh_windows();
                             });
                         })))
                         .child(icon_button("pl-del", "trash-2", cx).bg(p.chip).on_click(move |_, window, cx| {
-                            confirm("Delete playlist?", "This cannot be undone.", "Delete", window, cx, move |window, cx| {
+                            confirm(t("Delete playlist?"), t("This cannot be undone."), t("Delete"), window, cx, move |window, cx| {
                                 store::playlist_delete(id);
                                 navigate(Route::Library, window, cx);
                             });
@@ -288,21 +300,21 @@ impl Render for PlaylistPage {
                     .flex()
                     .gap_2()
                     .child(
-                        pill("pl-play", Some("play"), "Play all", cx)
+                        pill("pl-play", Some("play"), t("Play all"), cx)
                             .flex_1()
                             .justify_center()
                             .bg(p.chip_active_bg)
                             .text_color(p.chip_active_fg)
                             .on_click(cx.listener(|this, _, window, cx| this.play(false, 0, window, cx))),
                     )
-                    .child(pill("pl-shuffle", Some("shuffle"), "Shuffle", cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
+                    .child(pill("pl-shuffle", Some("shuffle"), t("Shuffle"), cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
             )
             .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
 
         let list: AnyElement = match &self.videos {
             Load::Loading => spinner(cx).into_any_element(),
             Load::Error(e) => error_state(e, cx).into_any_element(),
-            Load::Ready(v) if v.is_empty() => empty_state("list-video", "No videos in this playlist yet", "", cx).into_any_element(),
+            Load::Ready(v) if v.is_empty() => empty_state("list-video", t("No videos in this playlist yet"), "", cx).into_any_element(),
             Load::Ready(_) => {
                 let shown = self.visible(cx);
                 let sort = self.sort;
@@ -323,14 +335,14 @@ impl Render for PlaylistPage {
                     );
                 }
                 for (k, label) in [(0u8, "Default"), (1, "Title"), (2, "Longest"), (3, "Shortest"), (4, "Channel")] {
-                    bar = bar.child(chip(SharedString::from(format!("pl-sort-{k}")), label, sort == k, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    bar = bar.child(chip(SharedString::from(format!("pl-sort-{k}")), t(label), sort == k, cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.sort = k;
                         cx.notify();
                     })));
                 }
                 let mut col = div().flex().flex_col().gap_1().flex_1().min_w_0().child(bar);
                 if shown.is_empty() {
-                    col = col.child(div().py_8().text_sm().text_color(p.text2).child("No videos match"));
+                    col = col.child(div().py_8().text_sm().text_color(p.text2).child(t("No videos match")));
                 }
                 let vs = &shown;
                 for (i, v) in vs.iter().map(|(i, v)| (*i, v)) {

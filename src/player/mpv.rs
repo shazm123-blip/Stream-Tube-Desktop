@@ -95,6 +95,27 @@ fn lib() -> Result<&'static (Library, Fns)> {
                         candidates.push(p);
                     }
                 }
+                #[cfg(target_os = "macos")]
+                for rel in ["../Frameworks/libmpv.2.dylib", "../Frameworks/libmpv.dylib", "libmpv.2.dylib", "libmpv.dylib"] {
+                    let p = d.join(rel);
+                    if p.is_file() {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for p in [
+            "/opt/homebrew/lib/libmpv.2.dylib",
+            "/opt/homebrew/lib/libmpv.dylib",
+            "/usr/local/lib/libmpv.2.dylib",
+            "/usr/local/lib/libmpv.dylib",
+            "/opt/local/lib/libmpv.2.dylib",
+            "/opt/local/lib/libmpv.dylib",
+        ] {
+            let path = std::path::PathBuf::from(p);
+            if path.is_file() {
+                candidates.push(path);
             }
         }
         #[cfg(windows)]
@@ -106,6 +127,7 @@ fn lib() -> Result<&'static (Library, Fns)> {
         candidates.push("libmpv.so.1".into());
         candidates.push("libmpv.so".into());
         candidates.push("libmpv.2.dylib".into());
+        candidates.push("libmpv.dylib".into());
         let mut last_err = String::from("libmpv not found");
         for c in candidates {
             match Library::new(&c) {
@@ -149,6 +171,13 @@ fn lib() -> Result<&'static (Library, Fns)> {
 
 pub fn available() -> bool {
     lib().is_ok()
+}
+
+/// Pre-loads libmpv off the UI thread so opening the first video doesn't stall.
+pub fn warm_up() {
+    let _ = std::thread::Builder::new().name("mpv-warmup".into()).spawn(|| {
+        let _ = lib();
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -387,9 +416,18 @@ impl Mpv {
                     // (the buffer is 64-byte aligned, so reading it as u32 is fine)
                     let src = std::slice::from_raw_parts(buf.as_ptr() as *const u32, bytes / 4);
                     let opaque = u32::from_ne_bytes([0, 0, 0, 0xFF]);
-                    let mut data = vec![0u8; bytes];
-                    for (d, s) in data.chunks_exact_mut(4).zip(src) {
-                        d.copy_from_slice(&(s | opaque).to_ne_bytes());
+                    let mut data = Vec::<u8>::with_capacity(bytes);
+                    if bytes % 4 == 0 && (data.as_ptr() as usize) % 4 == 0 {
+                        let dst = std::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut u32, bytes / 4);
+                        for (d, &s) in dst.iter_mut().zip(src) {
+                            *d = s | opaque;
+                        }
+                        data.set_len(bytes);
+                    } else {
+                        data.resize(bytes, 0);
+                        for (d, s) in data.chunks_exact_mut(4).zip(src) {
+                            d.copy_from_slice(&(s | opaque).to_ne_bytes());
+                        }
                     }
                     let serial = r.serial.fetch_add(1, Ordering::Relaxed) + 1;
                     *r.frame.lock() = Some(VideoFrame { width: w, height: h, data, serial });

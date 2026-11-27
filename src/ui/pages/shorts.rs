@@ -395,7 +395,11 @@ impl ShortsPage {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .child(icon(if open { "chevron-up" } else { "chevron-down" }).size_4().text_color(p.link))
-                .child(format!("{} {}", c.reply_count, if c.reply_count == "1" { "reply" } else { "replies" }))
+                .child(if crate::i18n::is_zh() {
+                    format!("{} 条回复", c.reply_count)
+                } else {
+                    format!("{} {}", c.reply_count, if c.reply_count == "1" { "reply" } else { "replies" })
+                })
                 .on_click(cx.listener(move |t, _, _, cx| {
                     if t.replies.remove(&cid2).is_some() {
                         cx.notify();
@@ -464,7 +468,7 @@ impl ShortsPage {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.link)
                             .cursor_pointer()
-                            .child("Show more replies")
+                            .child(crate::i18n::t("Show more replies"))
                             .on_click(cx.listener(move |t, _, _, cx| t.load_replies(cid.clone(), tok.clone(), cx)))
                             .into_any_element(),
                         true,
@@ -525,7 +529,7 @@ impl ShortsPage {
                             .flex()
                             .items_baseline()
                             .gap_2()
-                            .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child("Comments"))
+                            .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(crate::i18n::t("Comments")))
                             .when_some(count, |d, c| d.child(div().text_sm().text_color(p.text2).child(c))),
                     )
                     .child(icon_button("sh-cm-close", "x", cx).on_click(cx.listener(|t, _, _, cx| {
@@ -534,7 +538,7 @@ impl ShortsPage {
                     }))),
             )
             .when(top_tok.is_some() || new_tok.is_some(), |d| {
-                d.child(div().flex().gap_2().child(sort_chip("sh-cm-top", "Top", top_tok, cx)).child(sort_chip("sh-cm-new", "Newest", new_tok, cx)))
+                d.child(div().flex().gap_2().child(sort_chip("sh-cm-top", crate::i18n::t("Top"), top_tok, cx)).child(sort_chip("sh-cm-new", crate::i18n::t("Newest"), new_tok, cx)))
             });
         let mut body = div().id("sh-cm-list").flex_1().min_h_0().overflow_y_scroll().px_4().py_3().flex().flex_col().gap_4();
         match &self.comments {
@@ -543,7 +547,7 @@ impl ShortsPage {
             Some(Load::Ready(page)) => {
                 let (list, more) = (page.comments.clone(), page.continuation.clone());
                 if list.is_empty() {
-                    body = body.child(div().text_sm().text_color(p.text2).child("No comments yet."));
+                    body = body.child(div().text_sm().text_color(p.text2).child(crate::i18n::t("No comments yet.")));
                 }
                 for c in &list {
                     body = body.child(self.comment_row(c, false, false, cx));
@@ -557,7 +561,7 @@ impl ShortsPage {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.link)
                             .cursor_pointer()
-                            .child(if self.comments_more { "Loading…" } else { "Show more comments" })
+                            .child(crate::i18n::t(if self.comments_more { "Loading…" } else { "Show more comments" }))
                             .on_click(cx.listener(move |t, _, _, cx| t.load_comment_page(tok.clone(), true, cx))),
                     );
                 }
@@ -597,7 +601,7 @@ impl Render for ShortsPage {
         let p = pal(cx);
         let ui = *cx.global::<UiState>();
         if self.list.is_empty() {
-            return div().size_full().child(if self.loading { spinner(cx).into_any_element() } else { empty_state("zap", "No Shorts found", "", cx).into_any_element() }).into_any_element();
+            return div().size_full().child(if self.loading { spinner(cx).into_any_element() } else { empty_state("zap", crate::i18n::t("No Shorts found"), "", cx).into_any_element() }).into_any_element();
         }
         let v = self.list[self.idx].clone();
         let h = (ui.viewport.height - px(56. + 32.)).max(px(400.));
@@ -698,10 +702,10 @@ impl Render for ShortsPage {
                     .h(h)
                     .gap_4()
                     .pb_4()
-                    .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| compact_number(v.likes)).unwrap_or_else(|| "Like".into()), cx))
-                    .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| compact_number(v.dislikes)).unwrap_or_else(|| "Dislike".into()), cx))
+                    .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| compact_number(v.likes)).unwrap_or_else(|| crate::i18n::t("Like").into()), cx))
+                    .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| compact_number(v.dislikes)).unwrap_or_else(|| crate::i18n::t("Dislike").into()), cx))
                     .child({
-                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Comments".into());
+                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::i18n::t("Comments").into());
                         action("sh-comments", "message-square", n, cx).on_click(cx.listener(|t, _, _, cx| {
                             if t.show_comments {
                                 t.show_comments = false;
@@ -711,8 +715,8 @@ impl Render for ShortsPage {
                             }
                         }))
                     })
-                    .child(action("sh-share", "share-2", "Share".into(), cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
-                    .child(action("sh-watch", "monitor-play", "Full".into(), cx).on_click(move |_, window, cx| {
+                    .child(action("sh-share", "share-2", crate::i18n::t("Share").into(), cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
+                    .child(action("sh-watch", "monitor-play", crate::i18n::t("Full").into(), cx).on_click(move |_, window, cx| {
                         navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
                     })),
             )

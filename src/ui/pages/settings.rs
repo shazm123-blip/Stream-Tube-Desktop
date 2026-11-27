@@ -63,13 +63,13 @@ impl SettingsPage {
             ("region", s.region.clone(), "US", |s, v| s.region = v.to_uppercase()),
             ("language", s.language.clone(), "en", |s, v| s.language = v),
             ("sb_server", s.sponsorblock_server.clone(), "https://sponsor.ajay.app", |s, v| s.sponsorblock_server = v),
-            ("ytdlp", s.ytdlp_path.clone(), "yt-dlp (from PATH)", |s, v| s.ytdlp_path = v),
-            ("proxy", s.proxy.clone(), "e.g. socks5://127.0.0.1:9050 or http://host:port", |s, v| s.proxy = v),
-            ("external", s.external_player.clone(), "Automatic", |s, v| s.external_player = v),
-            ("download_dir", s.download_dir.clone(), "Download folder", |s, v| s.download_dir = v),
+            ("ytdlp", s.ytdlp_path.clone(), crate::i18n::t("yt-dlp (from PATH)"), |s, v| s.ytdlp_path = v),
+            ("proxy", s.proxy.clone(), crate::i18n::t("e.g. socks5://127.0.0.1:9050 or http://host:port"), |s, v| s.proxy = v),
+            ("external", s.external_player.clone(), crate::i18n::t("Automatic"), |s, v| s.external_player = v),
+            ("download_dir", s.download_dir.clone(), crate::i18n::t("Download folder"), |s, v| s.download_dir = v),
             ("captions_lang", s.captions_lang.clone(), "en", |s, v| s.captions_lang = v),
             ("sb_min", format!("{}", s.sb_min_duration), "0", |s, v| s.sb_min_duration = v.parse().unwrap_or(0.0)),
-            ("sb_user_id", s.sb_user_id.clone(), "Paste your private user ID", |s, v| s.sb_user_id = v),
+            ("sb_user_id", s.sb_user_id.clone(), crate::i18n::t("Paste your private user ID"), |s, v| s.sb_user_id = v),
         ];
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
@@ -83,18 +83,22 @@ impl SettingsPage {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let v = st.read(cx).value().trim().to_string();
                     let changed = key == "sb_user_id" && v != store::settings_snapshot().sb_user_id;
+                    let proxy_changed = key == "proxy" && v != store::settings_snapshot().proxy;
                     store::update_settings(|s| setter(s, v));
                     if changed {
                         this.load_sb_stats(cx);
                     }
+                    if proxy_changed {
+                        crate::api::streams::clear_cache();
+                    }
                     if matches!(ev, InputEvent::PressEnter { .. }) {
-                        toast(cx, "Saved");
+                        toast(cx, crate::i18n::t("Saved"));
                     }
                 }
             }));
             inputs.push((key, st));
         }
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Add a keyword and press Enter"));
+        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Add a keyword and press Enter")));
         subs.push(cx.subscribe_in(&keyword, window, |_, st, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 let v = st.read(cx).value().trim().to_string();
@@ -109,7 +113,7 @@ impl SettingsPage {
                 }
             }
         }));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search settings")));
         subs.push(cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -224,7 +228,7 @@ fn caption_preview(s: &Settings) -> AnyElement {
         .text_size(px(s.caption_size as f32 * 0.45))
         .text_color(rgba(s.caption_color, s.caption_opacity))
         .when(s.caption_background, |d| d.bg(rgba(s.caption_bg_color, s.caption_bg_opacity)))
-        .child("Captions look like this");
+        .child(crate::i18n::t("Captions look like this"));
     div()
         .w(px(320.))
         .h(px(90.))
@@ -247,6 +251,8 @@ fn rgb_to(c: u32) -> Hsla {
 }
 
 fn row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div {
+    let title = crate::i18n::t(title);
+    let desc = if desc.is_empty() { desc } else { crate::i18n::t(desc) };
     let p = pal(cx);
     let hidden = QUERY.with(|q| {
         let q = q.borrow();
@@ -285,6 +291,8 @@ fn row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div {
 /// A setting whose control is too wide to sit beside its text: the control goes
 /// underneath, across the full width of the card.
 fn stacked_row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div {
+    let title = crate::i18n::t(title);
+    let desc = if desc.is_empty() { desc } else { crate::i18n::t(desc) };
     let p = pal(cx);
     let hidden = QUERY.with(|q| {
         let q = q.borrow();
@@ -392,10 +400,11 @@ fn text_field(st: &Entity<InputState>, w: f32, cx: &App) -> impl IntoElement {
 impl SettingsPage {
     /// The right control for a choice: inline buttons for up to 3 options, a dropdown above that.
     fn choice<T: PartialEq + Clone + 'static>(&self, id: &'static str, options: &[(T, &str)], cur: T, set: fn(&mut Settings, T), cx: &mut Context<Self>) -> AnyElement {
-        if options.len() <= 3 {
-            return segmented(id, options, cur, set, cx).into_any_element();
+        let translated: Vec<(T, &str)> = options.iter().map(|(v, l)| (v.clone(), crate::i18n::t(l))).collect();
+        if translated.len() <= 3 {
+            return segmented(id, &translated, cur, set, cx).into_any_element();
         }
-        let items: Vec<(String, String, bool, T)> = options.iter().map(|(v, l)| (l.to_string(), String::new(), *v == cur, v.clone())).collect();
+        let items: Vec<(String, String, bool, T)> = translated.iter().map(|(v, l)| (l.to_string(), String::new(), *v == cur, v.clone())).collect();
         let label = items.iter().find(|i| i.2).map(|i| i.0.clone()).unwrap_or_default();
         self.select(id, label, 200., items, set, cx)
     }
@@ -507,7 +516,7 @@ impl SettingsPage {
                     div()
                         .text_sm()
                         .text_color(p.text)
-                        .child("These are built into Stream Tube, so they work without YouTube Premium and without signing in."),
+                        .child(crate::i18n::t("These are built into Stream Tube, so they work without YouTube Premium and without signing in.")),
                 )
         });
         card(cx)
@@ -543,25 +552,30 @@ impl SettingsPage {
     }
 
     fn general(&self, cx: &mut Context<Self>) -> Div {
+        use crate::i18n::{is_zh, t};
         let s = store::settings_snapshot();
         let account = crate::api::auth::account().filter(|_| crate::api::auth::signed_in());
         let account_ctl = if account.is_some() {
-            pill("acct-out", Some("log-out"), "Sign out", cx).on_click(|_, _, cx| crate::ui::app::sign_out(cx))
+            pill("acct-out", Some("log-out"), t("Sign out"), cx).on_click(|_, _, cx| crate::ui::app::sign_out(cx))
         } else {
-            pill("acct-in", Some("circle-user"), "Sign in", cx).on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx))
+            pill("acct-in", Some("circle-user"), t("Sign in"), cx).on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx))
         };
-        let account_desc = account.map(|a| a.name).unwrap_or_else(|| "Personal recommendations, subscriptions, likes and history".into());
+        let account_desc = account.map(|a| a.name).unwrap_or_else(|| t("Personal recommendations, subscriptions, likes and history").into());
         card(cx)
             .child(row("YouTube account", &account_desc, account_ctl, cx))
             .child({
                 let (desc, ctl) = match crate::api::web::account_name().filter(|_| crate::api::web::connected()) {
                     Some(name) => (
-                        format!("Connected as {name}. Videos you watch here show in your YouTube history and resume where you stopped on your other devices"),
-                        pill("web-out", Some("unlink"), "Disconnect", cx).on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
+                        if is_zh() {
+                            format!("已连接账号 {name}。在此观看的视频会同步到你的 YouTube 历史记录，并在其他设备上接着上次进度继续播放")
+                        } else {
+                            format!("Connected as {name}. Videos you watch here show in your YouTube history and resume where you stopped on your other devices")
+                        },
+                        pill("web-out", Some("unlink"), t("Disconnect"), cx).on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
                     ),
                     None => (
-                        "Sign in through your browser so videos you watch here show in your YouTube history and resume on your phone".to_string(),
-                        pill("web-in", Some("history"), "Connect", cx).on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
+                        t("Sign in through your browser so videos you watch here show in your YouTube history and resume on your phone").to_string(),
+                        pill("web-in", Some("history"), t("Connect"), cx).on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
                     ),
                 };
                 row("YouTube watch history", &desc, ctl, cx)
@@ -580,6 +594,33 @@ impl SettingsPage {
             .child(row("Thumbnail corners", "", self.choice("radius", &[(0.0f32, "Square"), (6.0, "Small"), (12.0, "Rounded"), (18.0, "Large")], s.thumb_radius, |s, v| s.thumb_radius = v, cx), cx))
             .child(row("Grid columns", "", self.choice("cols", &[(0u32, "Auto"), (3, "3"), (4, "4"), (5, "5"), (6, "6")], s.grid_columns, |s, v| s.grid_columns = v, cx), cx))
             .child(row("Play videos on hover", "Muted preview when the pointer rests on a thumbnail", switch("hovp", s.hover_preview, |s, v| s.hover_preview = v, cx), cx))
+            .child(row(
+                "Interface language",
+                "Menus, buttons and settings text",
+                self.choice(
+                    "ui-lang",
+                    &[("auto".to_string(), "Follow system"), ("en".to_string(), "English"), ("zh-CN".to_string(), "简体中文")],
+                    s.ui_language.clone(),
+                    |s, v| {
+                        s.ui_language = v.clone();
+                        match v.as_str() {
+                            "zh-CN" => s.language = "zh-CN".into(),
+                            "en" if s.language == "zh-CN" => s.language = "en".into(),
+                            "auto" => {
+                                let sys_zh = crate::i18n::detect_system_lang() == crate::i18n::Lang::ZhCn;
+                                if sys_zh {
+                                    s.language = "zh-CN".into();
+                                } else if s.language == "zh-CN" {
+                                    s.language = "en".into();
+                                }
+                            }
+                            _ => {}
+                        }
+                    },
+                    cx,
+                ),
+                cx,
+            ))
             .child(row("Region", "Trending, Explore and search results", self.dropdown("dd-region", crate::locale::REGIONS, s.region.clone(), |s, v| s.region = v, cx), cx))
             .child(row("Language", "Titles, dates and YouTube's text", self.dropdown("dd-lang", crate::locale::LANGUAGES, s.language.clone(), |s, v| s.language = v, cx), cx))
     }
@@ -638,8 +679,12 @@ impl SettingsPage {
             .child(row(
                 "External player",
                 &match crate::downloads::detect_player() {
-                    Some((name, _)) => format!("Leave empty to use {name}, which is installed. Or enter the path to another player"),
-                    None => "Leave empty to use VLC or mpv when installed, or your default player. Or enter the path to another player".to_string(),
+                    Some((name, _)) => if crate::i18n::is_zh() {
+                        format!("留空则使用已安装的 {name}，或填入其他播放器路径")
+                    } else {
+                        format!("Leave empty to use {name}, which is installed. Or enter the path to another player")
+                    },
+                    None => crate::i18n::t("Leave empty to use VLC or mpv when installed, or your default player. Or enter the path to another player").to_string(),
                 },
                 text_field(&self.input("external"), 320., cx),
                 cx,
@@ -678,16 +723,16 @@ impl SettingsPage {
                     })
                     .when(!s.sb_user_id.is_empty(), |d| {
                         let id = s.sb_user_id.clone();
-                        d.child(pill("sbid-copy", Some("copy"), "Copy", cx).flex_none().on_click(move |_, _, cx| {
+                        d.child(pill("sbid-copy", Some("copy"), crate::i18n::t("Copy"), cx).flex_none().on_click(move |_, _, cx| {
                             copy_to_clipboard(id.clone(), cx);
-                            toast(cx, "Private ID copied");
+                            toast(cx, crate::i18n::t("Private ID copied"));
                         }))
                     })
-                    .child(pill("sbid-gen", Some("key-round"), "Generate", cx).flex_none().on_click(cx.listener(|this, _, window, cx| {
+                    .child(pill("sbid-gen", Some("key-round"), crate::i18n::t("Generate"), cx).flex_none().on_click(cx.listener(|this, _, window, cx| {
                         let id = crate::api::services::new_sb_user_id();
                         store::update_settings(|s| s.sb_user_id = id.clone());
                         this.input("sb_user_id").update(cx, |i, cx| i.set_value(id, window, cx));
-                        toast(cx, "New SponsorBlock ID created");
+                        toast(cx, crate::i18n::t("New SponsorBlock ID created"));
                         this.load_sb_stats(cx);
                         after_change("sbid", window, cx);
                     }))),
@@ -695,7 +740,7 @@ impl SettingsPage {
             ));
         for (cat, name, color) in SB_CATEGORIES {
             let cur = s.sb_actions.get(*cat).cloned().unwrap_or_else(|| "off".into());
-            let opts: Vec<(String, &str)> = [("skip", "Auto skip"), ("ask", "Ask"), ("show", "Show in seek bar"), ("off", "Off")]
+            let opts: Vec<(String, &str)> = [("skip", crate::i18n::t("Auto skip")), ("ask", crate::i18n::t("Ask")), ("show", crate::i18n::t("Show in seek bar")), ("off", crate::i18n::t("Off"))]
                 .into_iter()
                 .filter(|(v, _)| !(*cat == "poi_highlight" && (*v == "skip" || *v == "ask")))
                 .map(|(v, l)| (v.to_string(), l))
@@ -707,7 +752,7 @@ impl SettingsPage {
                 s.sb_actions.insert(c, v);
             }, cx);
             c = c.child(
-                row(name, "", div().flex().items_center().gap_3().child(div().size_3().rounded_full().bg(rgb(*color))).child(ctl), cx),
+                row(crate::i18n::sb_category(cat, name), "", div().flex().items_center().gap_3().child(div().size_3().rounded_full().bg(rgb(*color))).child(ctl), cx),
             );
         }
         let _ = p;
@@ -749,16 +794,17 @@ impl SettingsPage {
                 .child(div().text_xs().text_color(p.text2).child(label.to_string()))
         };
         let body = match &self.sb_stats {
-            None => div().py_3().text_sm().text_color(p.text2).child("Loading your stats…").into_any_element(),
+            None => div().py_3().text_sm().text_color(p.text2).child(crate::i18n::t("Loading your stats…")).into_any_element(),
             Some(Err(e)) => div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .py_3()
-                .child(div().text_sm().text_color(p.text2).child(format!("Couldn't load stats: {e}")))
-                .child(pill("sb-retry", Some("refresh-cw"), "Retry", cx).on_click(cx.listener(|this, _, _, cx| this.load_sb_stats(cx))))
+                .child(div().text_sm().text_color(p.text2).child(if crate::i18n::is_zh() { format!("无法加载统计数据：{e}") } else { format!("Couldn't load stats: {e}") }))
+                .child(pill("sb-retry", Some("refresh-cw"), crate::i18n::t("Retry"), cx).on_click(cx.listener(|this, _, _, cx| this.load_sb_stats(cx))))
                 .into_any_element(),
             Some(Ok(u)) => {
+                use crate::i18n::{is_zh, t};
                 let fmt = crate::api::services::compact_count;
                 div()
                     .flex()
@@ -773,20 +819,30 @@ impl SettingsPage {
                             .text_sm()
                             .text_color(p.text)
                             .child(icon("shield-check").size_4().text_color(p.accent))
-                            .child(if u.user_name.is_empty() { "Your contributions".to_string() } else { format!("{} · your contributions", u.user_name) })
+                            .child(if u.user_name.is_empty() {
+                                t("Your contributions").to_string()
+                            } else if is_zh() {
+                                format!("{} · 你的贡献", u.user_name)
+                            } else {
+                                format!("{} · your contributions", u.user_name)
+                            })
                             .when(u.vip, |d| d.child(div().px_2().rounded_full().bg(p.accent).text_xs().text_color(white()).child("VIP"))),
                     )
                     .child(
                         div()
                             .flex()
                             .gap_3()
-                            .child(stat(fmt(u.segments), "segments submitted"))
-                            .child(stat(fmt(u.views), "skips by others"))
-                            .child(stat(crate::api::services::format_saved_minutes(u.minutes_saved), "of people's time saved"))
-                            .child(stat(format!("{:.1}", u.reputation), "reputation")),
+                            .child(stat(fmt(u.segments), t("segments submitted")))
+                            .child(stat(fmt(u.views), t("skips by others")))
+                            .child(stat(crate::api::services::format_saved_minutes(u.minutes_saved), t("of people's time saved")))
+                            .child(stat(format!("{:.1}", u.reputation), t("reputation"))),
                     )
-                    .when(u.segments == 0, |d| d.child(div().text_xs().text_color(p.text2).child("No submissions yet for this ID. Segments you submit will count here.")))
-                    .when(u.warnings > 0, |d| d.child(div().text_xs().text_color(p.text2).child(format!("{} active warning(s) on this account", u.warnings))))
+                    .when(u.segments == 0, |d| d.child(div().text_xs().text_color(p.text2).child(t("No submissions yet for this ID. Segments you submit will count here."))))
+                    .when(u.warnings > 0, |d| d.child(div().text_xs().text_color(p.text2).child(if is_zh() {
+                        format!("该账号当前有 {} 条警告", u.warnings)
+                    } else {
+                        format!("{} active warning(s) on this account", u.warnings)
+                    })))
                     .into_any_element()
             }
         };
@@ -797,7 +853,7 @@ impl SettingsPage {
                     .items_center()
                     .justify_between()
                     .pt_2()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Your SponsorBlock stats"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::i18n::t("Your SponsorBlock stats")))
                     .child(icon_button("sb-refresh", "refresh-cw", cx).on_click(cx.listener(|this, _, _, cx| this.load_sb_stats(cx)))),
             )
             .child(body)
@@ -841,7 +897,7 @@ impl SettingsPage {
                     .justify_between()
                     .py_1()
                     .child(div().text_sm().child(name.clone()))
-                    .child(pill(SharedString::from(format!("unb-{id}")), None, "Unblock", cx).on_click(move |_, _, cx| {
+                    .child(pill(SharedString::from(format!("unb-{id}")), None, crate::i18n::t("Unblock"), cx).on_click(move |_, _, cx| {
                         let i = id2.clone();
                         store::update_settings(|s| s.blocked_channels.retain(|(c, _)| *c != i));
                         cx.refresh_windows();
@@ -874,7 +930,7 @@ impl SettingsPage {
             .child(
                 card(cx)
                     .child(row("Blocked channels", "", div(), cx))
-                    .child(div().py_2().child(if s.blocked_channels.is_empty() { div().text_xs().text_color(p.text2).child("None").into_any_element() } else { chans.into_any_element() })),
+                    .child(div().py_2().child(if s.blocked_channels.is_empty() { div().text_xs().text_color(p.text2).child(crate::i18n::t("None")).into_any_element() } else { chans.into_any_element() })),
             )
     }
 
@@ -884,7 +940,7 @@ impl SettingsPage {
             .child(row(
                 "Feed source",
                 "",
-                self.choice("fs", &[("full".to_string(), "Full"), ("rss".to_string(), "RSS")], s.feed_source.clone(), |s, v| s.feed_source = v, cx),
+                self.choice("fs", &[("full".to_string(), crate::i18n::tr("Full", "完整")), ("rss".to_string(), "RSS")], s.feed_source.clone(), |s, v| s.feed_source = v, cx),
                 cx,
             ))
             .child(row("Include Shorts in feed", "Extra request per channel", switch("fis", s.feed_include_shorts, |s, v| s.feed_include_shorts = v, cx), cx))
@@ -896,14 +952,14 @@ impl SettingsPage {
         card(cx)
             .child(row("Save watch history", "Kept on this computer, and in your YouTube history when connected in General", switch("he2", s.history_enabled, |s, v| s.history_enabled = v, cx), cx))
             .child(row("Save search history", "", switch("se", s.search_history_enabled, |s, v| s.search_history_enabled = v, cx), cx))
-            .child(row("Clear search history", "", pill("csh", Some("trash-2"), "Clear", cx).on_click(|_, _, cx| {
+            .child(row("Clear search history", "", pill("csh", Some("trash-2"), crate::i18n::t("Clear"), cx).on_click(|_, _, cx| {
                 store::search_history_clear();
-                toast(cx, "Search history cleared");
+                toast(cx, crate::i18n::t("Search history cleared"));
             }), cx))
-            .child(row("Clear watch history", "", pill("cwh", Some("trash-2"), "Clear", cx).on_click(|_, _, cx| {
+            .child(row("Clear watch history", "", pill("cwh", Some("trash-2"), crate::i18n::t("Clear"), cx).on_click(|_, _, cx| {
                 store::history_clear();
                 cx.default_global::<crate::ui::cards::Watched>().0.clear();
-                toast(cx, "Watch history cleared");
+                toast(cx, crate::i18n::t("Watch history cleared"));
             }), cx))
     }
 
@@ -947,15 +1003,18 @@ impl SettingsPage {
             .child(row(
                 "yt-dlp path",
                 &match &self.ytdlp_version {
-                    Some(v) => format!("Detected yt-dlp {v}"),
-                    None => "yt-dlp not found — install it for downloads in all qualities and the fallback extractor".into(),
+                    Some(v) => if crate::i18n::is_zh() { format!("已检测到 yt-dlp {v}") } else { format!("Detected yt-dlp {v}") },
+                    None => crate::i18n::t("yt-dlp not found — install it for downloads in all qualities and the fallback extractor").into(),
                 },
                 text_field(&self.input("ytdlp"), 320., cx),
                 cx,
             ))
-            .child(row("Use IPv4 only", "Avoids YouTube's “confirm you're not a bot” check on flagged IPv6 networks", switch("ipv4", s.ipv4_only, |s, v| s.ipv4_only = v, cx), cx))
-            .child(row("Proxy", "Restart required", text_field(&self.input("proxy"), 320., cx), cx))
-            .child(row("Update yt-dlp", "", pill("ytu", Some("refresh-cw"), "Update", cx).on_click(|_, _, cx| {
+            .child(row("Use IPv4 only", "Avoids YouTube's “confirm you're not a bot” check on flagged IPv6 networks", switch("ipv4", s.ipv4_only, |s, v| {
+                s.ipv4_only = v;
+                crate::api::streams::clear_cache();
+            }, cx), cx))
+            .child(row("Proxy", "Leave blank to use system proxy (takes effect immediately)", text_field(&self.input("proxy"), 320., cx), cx))
+            .child(row("Update yt-dlp", "", pill("ytu", Some("refresh-cw"), crate::i18n::t("Update"), cx).on_click(|_, _, cx| {
                 cx.spawn(async move |cx| {
                     let out = blocking(|| {
                         crate::api::streams::ytdlp_path().map(|p| {
@@ -966,32 +1025,33 @@ impl SettingsPage {
                         })
                     })
                     .await;
-                    let _ = cx.update(|cx| toast(cx, out.unwrap_or_else(|| "yt-dlp not found".into())));
+                    let _ = cx.update(|cx| toast(cx, out.unwrap_or_else(|| crate::i18n::t("yt-dlp not found").into())));
                 })
                 .detach();
             }), cx))
     }
 
     fn downloads(&self, cx: &mut Context<Self>) -> Div {
+        use crate::i18n::{download_format, is_zh, t};
         let s = store::settings_snapshot();
         card(cx)
             .child(row("Download folder", "", text_field(&self.input("download_dir"), 360., cx), cx))
             .child(row(
                 "Default format",
                 "",
-                self.choice("df", &crate::downloads::FORMATS.iter().map(|(k, l)| (k.to_string(), *l)).collect::<Vec<_>>(), s.download_format.clone(), |s, v| s.download_format = v, cx),
+                self.choice("df", &crate::downloads::FORMATS.iter().map(|(k, l)| (k.to_string(), download_format(k, l))).collect::<Vec<_>>(), s.download_format.clone(), |s, v| s.download_format = v, cx),
                 cx,
             ))
             .child(row(
                 "yt-dlp",
                 &match &self.ytdlp_version {
-                    Some(v) => format!("Installed ({v}). Downloads in every quality, with SponsorBlock chapters"),
-                    None => "Needed for downloads above 360p. Stream Tube can fetch it for you".into(),
+                    Some(v) => if is_zh() { format!("已安装 ({v})。支持下载所有画质并写入 SponsorBlock 章节") } else { format!("Installed ({v}). Downloads in every quality, with SponsorBlock chapters") },
+                    None => t("Needed for downloads above 360p. Stream Tube can fetch it for you").into(),
                 },
                 if self.ytdlp_version.is_some() {
                     div().into_any_element()
                 } else {
-                    pill("get-ytdlp", Some("download"), &format!("Get yt-dlp ({})", crate::downloads::YTDLP_SIZE), cx)
+                    pill("get-ytdlp", Some("download"), &if is_zh() { format!("获取 yt-dlp ({})", crate::downloads::YTDLP_SIZE) } else { format!("Get yt-dlp ({})", crate::downloads::YTDLP_SIZE) }, cx)
                         .on_click(|_, _, cx| crate::downloads::fetch_ytdlp(cx))
                         .into_any_element()
                 },
@@ -1000,12 +1060,16 @@ impl SettingsPage {
             .child(row(
                 "FFmpeg",
                 match self.ffmpeg_found {
-                    Some(true) => "Installed. Joins the video and audio of downloads above 360p",
-                    Some(false) => "Needed to join video and audio above 360p. Stream Tube can fetch it for you",
+                    Some(true) => t("Installed. Joins the video and audio of downloads above 360p"),
+                    Some(false) => if cfg!(target_os = "macos") {
+                        t("Install FFmpeg on macOS with: brew install ffmpeg")
+                    } else {
+                        t("Needed to join video and audio above 360p. Stream Tube can fetch it for you")
+                    },
                     None => "",
                 },
-                if self.ffmpeg_found == Some(false) {
-                    pill("get-ffmpeg", Some("download"), &format!("Get FFmpeg ({})", crate::downloads::FFMPEG_SIZE), cx)
+                if self.ffmpeg_found == Some(false) && !cfg!(target_os = "macos") {
+                    pill("get-ffmpeg", Some("download"), &if is_zh() { format!("获取 FFmpeg ({})", crate::downloads::FFMPEG_SIZE) } else { format!("Get FFmpeg ({})", crate::downloads::FFMPEG_SIZE) }, cx)
                         .on_click(|_, _, cx| crate::downloads::fetch_ffmpeg(cx))
                         .into_any_element()
                 } else {
@@ -1016,22 +1080,28 @@ impl SettingsPage {
     }
 
     fn data(&self, cx: &mut Context<Self>) -> Div {
+        use crate::i18n::{is_zh, t};
         let p = pal(cx);
         let n_subs = store::subscriptions().len();
         let n_hist = store::progress_map().len();
         let n_pl = store::playlists().len();
+        let summary = if is_zh() {
+            format!("{n_subs} 个订阅 • {n_hist} 条观看记录 • {n_pl} 个播放列表 • 存储于 {}", store::data_dir().display())
+        } else {
+            format!("{n_subs} subscriptions • {n_hist} history entries • {n_pl} playlists • stored in {}", store::data_dir().display())
+        };
         div()
             .flex()
             .flex_col()
             .gap_6()
-            .child(div().text_sm().text_color(p.text2).child(format!("{n_subs} subscriptions • {n_hist} history entries • {n_pl} playlists • stored in {}", store::data_dir().display())))
+            .child(div().text_sm().text_color(p.text2).child(summary))
             .child(
                 card(cx)
                     .child(row(
                         "Import",
                         "Takeout, NewPipe, FreeTube, OPML or Stream Tube backup",
-                        pill("imp", Some("upload"), "Choose file…", cx).on_click(|_, _, cx| {
-                            let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
+                        pill("imp", Some("upload"), t("Choose file…"), cx).on_click(|_, _, cx| {
+                            let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("Import").into()) });
                             cx.spawn(async move |cx| {
                                 if let Ok(Ok(Some(paths))) = rx.await {
                                     for path in paths {
@@ -1039,7 +1109,7 @@ impl SettingsPage {
                                         let _ = cx.update(|cx| {
                                             match res {
                                                 Ok(r) => toast(cx, r.to_string()),
-                                                Err(e) => toast(cx, format!("Import failed: {e}")),
+                                                Err(e) => toast(cx, if is_zh() { format!("导入失败：{e}") } else { format!("Import failed: {e}") }),
                                             }
                                             cx.set_global(crate::ui::cards::Watched(store::progress_map()));
                                             cx.refresh_windows();
@@ -1059,31 +1129,37 @@ impl SettingsPage {
     }
 
     fn about(&self, cx: &mut Context<Self>) -> Div {
+        use crate::i18n::{is_zh, t};
         let s = store::settings_snapshot();
         let mpv = crate::player::mpv::available();
+        let ver_text = if is_zh() {
+            format!("版本 {}", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("Version {}", env!("CARGO_PKG_VERSION"))
+        };
         card(cx)
-            .child(row("Stream Tube", &format!("Version {}", env!("CARGO_PKG_VERSION")), div(), cx))
-            .child(row("Video engine", if mpv { "libmpv" } else if cfg!(windows) { "libmpv-2.dll not found" } else { "libmpv not found (install the libmpv package)" }, div(), cx))
-            .child(row("yt-dlp", self.ytdlp_version.as_deref().unwrap_or("not installed"), div(), cx))
+            .child(row("Stream Tube", &ver_text, div(), cx))
+            .child(row("Video engine", if mpv { "libmpv" } else if cfg!(windows) { t("libmpv-2.dll not found") } else if cfg!(target_os = "macos") { t("libmpv not found (install with: brew install mpv)") } else { t("libmpv not found (install the libmpv package)") }, div(), cx))
+            .child(row("yt-dlp", self.ytdlp_version.as_deref().unwrap_or(t("not installed")), div(), cx))
             .child({
                 use crate::updater::Status;
                 let status = cx.default_global::<crate::updater::Updates>().status.clone();
                 let text = match &status {
-                    Status::Idle => "Pre-releases included".to_string(),
-                    Status::Checking => "Checking…".to_string(),
-                    Status::UpToDate => "You have the latest version".to_string(),
-                    Status::Available(r) => format!("{} is available", r.name),
-                    Status::Downloading(_, f) => format!("Downloading… {:.0}%", f * 100.0),
-                    Status::Error(e) => format!("Could not check: {e}"),
+                    Status::Idle => t("Pre-releases included").to_string(),
+                    Status::Checking => t("Checking…").to_string(),
+                    Status::UpToDate => t("You have the latest version").to_string(),
+                    Status::Available(r) => if is_zh() { format!("{} 可用", r.name) } else { format!("{} is available", r.name) },
+                    Status::Downloading(_, f) => if is_zh() { format!("正在下载… {:.0}%", f * 100.0) } else { format!("Downloading… {:.0}%", f * 100.0) },
+                    Status::Error(e) => if is_zh() { format!("检查失败：{e}") } else { format!("Could not check: {e}") },
                 };
                 let btn = match &status {
-                    Status::Available(_) => pill("upd-show", Some("download"), "Update", cx).on_click(|_, window, cx| crate::ui::app::open_dialog(crate::ui::app::Dialog::Update, window, cx)),
-                    _ => pill("upd-check", Some("refresh-cw"), "Check for updates", cx).on_click(|_, _, cx| crate::updater::check_now(true, cx)),
+                    Status::Available(_) => pill("upd-show", Some("download"), t("Update"), cx).on_click(|_, window, cx| crate::ui::app::open_dialog(crate::ui::app::Dialog::Update, window, cx)),
+                    _ => pill("upd-check", Some("refresh-cw"), t("Check for updates"), cx).on_click(|_, _, cx| crate::updater::check_now(true, cx)),
                 };
                 row("Updates", &text, btn, cx)
             })
             .child(row("Check for updates at startup", "", switch("upd-auto", s.check_updates, |s, v| s.check_updates = v, cx), cx))
-            .child(row("Releases", "Changelog and downloads on GitHub", pill("upd-page", Some("external-link"), "Open", cx).on_click(|_, _, _| {
+            .child(row("Releases", "Changelog and downloads on GitHub", pill("upd-page", Some("external-link"), t("Open"), cx).on_click(|_, _, _| {
                 let _ = open::that(crate::updater::RELEASES_PAGE);
             }), cx))
 
@@ -1097,7 +1173,7 @@ enum ExportKind {
 }
 
 fn export_button(id: &'static str, name: &'static str, kind: ExportKind, cx: &App) -> Stateful<Div> {
-    pill(id, Some("download"), "Export…", cx).on_click(move |_, _, cx| {
+    pill(id, Some("download"), crate::i18n::t("Export…"), cx).on_click(move |_, _, cx| {
         let dir = dirs::document_dir().unwrap_or_else(std::env::temp_dir);
         let rx = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn(async move |cx| {
@@ -1109,8 +1185,8 @@ fn export_button(id: &'static str, name: &'static str, kind: ExportKind, cx: &Ap
                 })
                 .await;
                 let _ = cx.update(|cx| match res {
-                    Ok(_) => toast(cx, format!("Exported to {}", path.display())),
-                    Err(e) => toast(cx, format!("Export failed: {e}")),
+                    Ok(_) => toast(cx, if crate::i18n::is_zh() { format!("已导出至 {}", path.display()) } else { format!("Exported to {}", path.display()) }),
+                    Err(e) => toast(cx, if crate::i18n::is_zh() { format!("导出失败：{e}") } else { format!("Export failed: {e}") }),
                 });
             }
         })
@@ -1120,6 +1196,7 @@ fn export_button(id: &'static str, name: &'static str, kind: ExportKind, cx: &Ap
 
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::i18n::{is_zh, t};
         let p = pal(cx);
         let query = self.search.read(cx).value().trim().to_lowercase();
         QUERY.with(|q| *q.borrow_mut() = query.clone());
@@ -1156,7 +1233,7 @@ impl Render for SettingsPage {
                     .when(active, |d| d.bg(p.chip).font_weight(FontWeight::SEMIBOLD))
                     .hover(move |s| s.bg(p.hover))
                     .child(icon(ic).size_5().text_color(if active { p.accent } else { p.text }))
-                    .child(name.to_string())
+                    .child(t(name).to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = sec;
                         cx.notify();
@@ -1181,12 +1258,13 @@ impl Render for SettingsPage {
             // search: matching rows from every section
             let mut all = div().flex().flex_col().gap_4();
             for (sec, name, _) in SECTIONS {
-                all = all.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text2).child(name.to_uppercase())).child(render_section(self, *sec, cx));
+                all = all.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text2).child(t(name).to_uppercase())).child(render_section(self, *sec, cx));
             }
             QUERY.with(|q| q.borrow_mut().clear());
+            let res_title = if is_zh() { format!("“{query}”的搜索结果") } else { format!("Results for “{query}”") };
             return page_scroll("settings-scroll", &self.scroll).child(
                 div().flex().justify_center().gap_8().px_6().pt_6().pb_24().child(nav).child(
-                    div().flex().flex_col().gap_4().flex_1().max_w(px(860.)).min_w_0().child(section_title(&format!("Results for “{query}”"), cx).text_2xl()).child(all),
+                    div().flex().flex_col().gap_4().flex_1().max_w(px(860.)).min_w_0().child(section_title(&res_title, cx).text_2xl()).child(all),
                 ),
             );
         }
@@ -1204,7 +1282,7 @@ impl Render for SettingsPage {
             Section::Data => self.data(cx),
             Section::About => self.about(cx),
         };
-        let title = SECTIONS.iter().find(|s| s.0 == self.section).map(|s| s.1).unwrap_or("");
+        let title = SECTIONS.iter().find(|s| s.0 == self.section).map(|s| t(s.1)).unwrap_or("");
         page_scroll("settings-scroll", &self.scroll).child(
             div().flex().justify_center().gap_8().px_6().pt_6().pb_24().child(nav).child(
                 div()

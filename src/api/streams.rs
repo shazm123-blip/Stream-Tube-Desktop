@@ -10,14 +10,39 @@ use std::process::Command;
 const VR_VERSION: &str = "1.65.10";
 const VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
+pub fn is_bot_or_login_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("not a bot")
+        || lower.contains("confirm you")
+        || lower.contains("login_required")
+        || lower.contains("sign in")
+        || err.contains("聊天机器人")
+        || err.contains("请登录")
+}
+
 /// Resolves playable streams for a video (cached for a few hours).
 ///
 /// YouTube now cuts anonymous Innertube stream URLs off after ~1 MB unless the
 /// request carries a PO token, so in "auto" mode yt-dlp provides the formats
 /// while the fast Innertube call contributes storyboards and captions.
 pub fn get_streams(video_id: &str) -> Result<StreamInfo> {
+    get_streams_inner(video_id, true)
+}
+
+/// Lightweight stream resolution for hover previews and prefetching (never spawns `yt-dlp`,
+/// and caches recent failures briefly to avoid hammering YouTube).
+pub fn get_streams_fast(video_id: &str) -> Result<StreamInfo> {
+    get_streams_inner(video_id, false)
+}
+
+fn get_streams_inner(video_id: &str, allow_ytdlp: bool) -> Result<StreamInfo> {
     if let Some(info) = cache_get(video_id) {
         return Ok(info);
+    }
+    if !allow_ytdlp {
+        if let Some(err) = neg_cache_get(video_id) {
+            return Err(anyhow!("{err}"));
+        }
     }
     // join an in-flight prefetch for the same video instead of starting another
     let lock = inflight_lock(video_id);
@@ -25,19 +50,34 @@ pub fn get_streams(video_id: &str) -> Result<StreamInfo> {
     if let Some(info) = cache_get(video_id) {
         return Ok(info);
     }
-    let info = resolve(video_id)?;
-    cache_put(video_id, &info);
-    Ok(info)
+    if !allow_ytdlp {
+        if let Some(err) = neg_cache_get(video_id) {
+            return Err(anyhow!("{err}"));
+        }
+    }
+    match resolve(video_id, allow_ytdlp) {
+        Ok(info) => {
+            neg_cache_remove(video_id);
+            cache_put(video_id, &info);
+            Ok(info)
+        }
+        Err(e) => {
+            if !allow_ytdlp {
+                neg_cache_put(video_id, &e.to_string());
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Starts resolving streams in the background (e.g. when hovering a thumbnail).
 pub fn prefetch(video_id: &str) {
-    if cache_get(video_id).is_some() {
+    if cache_get(video_id).is_some() || neg_cache_get(video_id).is_some() {
         return;
     }
     let id = video_id.to_string();
     std::thread::spawn(move || {
-        let _ = get_streams(&id);
+        let _ = get_streams_fast(&id);
     });
 }
 
@@ -55,10 +95,15 @@ pub fn prefetch_on_hover(video_id: &str) {
     });
 }
 
-fn resolve(video_id: &str) -> Result<StreamInfo> {
+fn resolve(video_id: &str, allow_ytdlp: bool) -> Result<StreamInfo> {
     let mode = crate::store::settings_snapshot().stream_backend.clone();
     match mode.as_str() {
-        "ytdlp" => ytdlp_streams(video_id),
+        "ytdlp" => {
+            if !allow_ytdlp {
+                return Err(anyhow!("yt-dlp skipped for preview"));
+            }
+            ytdlp_streams(video_id)
+        }
         // a chosen client first, the other built-in one if it fails
         "visionos" | "innertube" => visionos(video_id)
             .or_else(|e| ios(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
@@ -82,12 +127,26 @@ fn resolve(video_id: &str) -> Result<StreamInfo> {
                 Ok(info) => return Ok(info),
                 Err(e) => e,
             };
+            if is_bot_or_login_error(&vision_err.to_string()) {
+                if !allow_ytdlp {
+                    return Err(vision_err);
+                }
+                if crate::api::web::connected() {
+                    return ytdlp_streams(video_id).map_err(|e| anyhow!("{vision_err}\nyt-dlp: {e}"));
+                }
+            }
             // videos made for kids (YouTube Kids) are refused to visionOS and
             // Android VR, but the iOS client serves the same kind of HLS manifest
             let vision_err = match ios(video_id) {
                 Ok(info) => return Ok(info),
                 Err(e) => anyhow!("{vision_err}\n{e}"),
             };
+            if !allow_ytdlp {
+                return match android_vr(video_id) {
+                    Ok(v) if !v.video.is_empty() || v.hls_url.is_some() => Ok(v),
+                    _ => Err(vision_err),
+                };
+            }
             let id = video_id.to_string();
             let vr = std::thread::spawn(move || android_vr(&id));
             let yd = ytdlp_streams(video_id);
@@ -113,13 +172,20 @@ fn resolve(video_id: &str) -> Result<StreamInfo> {
 }
 
 type Cache = std::collections::HashMap<String, (StreamInfo, std::time::Instant)>;
+type NegCache = std::collections::HashMap<String, (String, std::time::Instant)>;
 
 fn cache() -> &'static parking_lot::Mutex<Cache> {
     static C: std::sync::OnceLock<parking_lot::Mutex<Cache>> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
+fn neg_cache() -> &'static parking_lot::Mutex<NegCache> {
+    static N: std::sync::OnceLock<parking_lot::Mutex<NegCache>> = std::sync::OnceLock::new();
+    N.get_or_init(Default::default)
+}
+
 const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+const NEG_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn cache_get(id: &str) -> Option<StreamInfo> {
     let c = cache().lock();
@@ -135,14 +201,31 @@ fn cache_put(id: &str, info: &StreamInfo) {
     c.insert(id.to_string(), (info.clone(), std::time::Instant::now()));
 }
 
+fn neg_cache_get(id: &str) -> Option<String> {
+    let c = neg_cache().lock();
+    c.get(id).filter(|(_, t)| t.elapsed() < NEG_CACHE_TTL).map(|(e, _)| e.clone())
+}
+
+fn neg_cache_put(id: &str, err: &str) {
+    let mut c = neg_cache().lock();
+    c.retain(|_, (_, t)| t.elapsed() < NEG_CACHE_TTL);
+    c.insert(id.to_string(), (err.to_string(), std::time::Instant::now()));
+}
+
+fn neg_cache_remove(id: &str) {
+    neg_cache().lock().remove(id);
+}
+
 /// Removes a cached entry (e.g. after its URLs failed to play).
 /// Forgets every resolved stream (after switching the playback client).
 pub fn clear_cache() {
     cache().lock().clear();
+    neg_cache().lock().clear();
 }
 
 pub fn invalidate(id: &str) {
     cache().lock().remove(id);
+    neg_cache().lock().remove(id);
 }
 
 fn inflight_lock(id: &str) -> std::sync::Arc<parking_lot::Mutex<()>> {
@@ -595,6 +678,12 @@ fn find_ytdlp(custom: &str) -> Option<String> {
     if p.is_file() {
         candidates.push(p.to_string_lossy().into_owned());
     }
+    #[cfg(target_os = "macos")]
+    for p in ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"] {
+        if std::path::Path::new(p).is_file() {
+            candidates.push(p.to_string());
+        }
+    }
     candidates.push("yt-dlp".into());
     for c in candidates {
         let mut cmd = Command::new(&c);
@@ -618,8 +707,12 @@ pub fn hide_window(cmd: &mut Command) {
 
 pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
     let bin = ytdlp_path().ok_or_else(|| anyhow!("yt-dlp not found (install it or set its path in Settings)"))?;
+    let _cookies = crate::api::web::write_temp_cookies_txt();
     let mut cmd = Command::new(bin);
-    cmd.args(["-J", "--no-warnings", "--no-playlist"]);
+    cmd.args(["-J", "--no-warnings", "--no-playlist", "--socket-timeout", "10"]);
+    if let Some(ref cf) = _cookies {
+        cmd.arg("--cookies").arg(cf.path());
+    }
     if let Some(p) = crate::store::proxy_setting() {
         cmd.arg("--proxy").arg(p);
     }
@@ -897,7 +990,7 @@ mod kids_tests {
     #[test]
     #[ignore]
     fn live_made_for_kids() {
-        let info = super::resolve("e_04ZrNroTo").unwrap();
+        let info = super::resolve("e_04ZrNroTo", true).unwrap();
         println!("source={} variants={} hls={}", info.source, info.video.len(), info.hls_url.is_some());
         assert!(info.hls_only && !info.video.is_empty());
         let best = info.video.iter().max_by_key(|f| f.height).unwrap();
@@ -908,7 +1001,7 @@ mod kids_tests {
         println!("first segment {} bytes", bytes.len());
         assert!(bytes.len() > 100_000);
         // a regular video still goes through visionOS
-        let regular = super::resolve("dQw4w9WgXcQ").unwrap();
+        let regular = super::resolve("dQw4w9WgXcQ", true).unwrap();
         assert_eq!(regular.source, "visionos");
     }
 }

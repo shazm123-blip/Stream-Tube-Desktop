@@ -104,7 +104,14 @@ impl FeedPage {
                 this.videos = res.0;
                 this.last_updated = Some(crate::api::json::now());
                 if res.1 > 0 {
-                    toast(cx, format!("{} channels could not be refreshed", res.1));
+                    toast(
+                        cx,
+                        if crate::i18n::is_zh() {
+                            format!("{} 个频道未能成功刷新", res.1)
+                        } else {
+                            format!("{} channels could not be refreshed", res.1)
+                        },
+                    );
                 }
                 cx.notify();
             });
@@ -116,6 +123,7 @@ impl FeedPage {
 
 impl Render for FeedPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::i18n::{is_zh, t};
         let p = pal(cx);
         let s = store::settings_snapshot();
         if near_bottom(&self.scroll, 800.0) && self.shown < self.videos.len() {
@@ -130,19 +138,19 @@ impl Render for FeedPage {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(empty_state("tv", "No subscriptions yet", "", cx))
+                        .child(empty_state("tv", t("No subscriptions yet"), "", cx))
                         .child(
                             div()
                                 .flex()
                                 .gap_3()
-                                .child(pill("go-signin", Some("circle-user"), "Sign in", cx).on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx)))
-                                .child(pill("go-import", Some("upload"), "Import subscriptions", cx).on_click(|_, window, cx| navigate(Route::Settings, window, cx))),
+                                .child(pill("go-signin", Some("circle-user"), t("Sign in"), cx).on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx)))
+                                .child(pill("go-import", Some("upload"), t("Import subscriptions"), cx).on_click(|_, window, cx| navigate(Route::Settings, window, cx))),
                         ),
                 )
                 .into_any_element();
         }
         let profiles = store::profiles();
-        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", "All channels", self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
+        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", t("All channels"), self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
             t.profile = None;
             t.load_cached();
             cx.notify();
@@ -160,7 +168,7 @@ impl Render for FeedPage {
             if k == Kind::Shorts && s.hide_shorts {
                 continue;
             }
-            bar = bar.child(chip(SharedString::from(format!("k-{l}")), l, self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
+            bar = bar.child(chip(SharedString::from(format!("k-{l}")), t(l), self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
                 t.kind = k;
                 cx.notify();
             })));
@@ -178,16 +186,28 @@ impl Render for FeedPage {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .when_some(self.last_updated.filter(|_| !self.refreshing), |d, t| d.child(div().text_xs().text_color(p.text2).child(format!("Updated {}", crate::api::json::relative_from_ts(t)))))
-                    .when(self.refreshing, |d| d.child(div().text_xs().text_color(p.text2).child(if total == 0 { "Refreshing…".to_string() } else { format!("Refreshing {done}/{total}…") })))
+                    .when_some(self.last_updated.filter(|_| !self.refreshing), |d, t_at| {
+                        let rel = crate::api::json::relative_from_ts(t_at);
+                        d.child(div().text_xs().text_color(p.text2).child(if is_zh() { format!("更新于 {rel}") } else { format!("Updated {rel}") }))
+                    })
+                    .when(self.refreshing, |d| {
+                        let msg = if total == 0 {
+                            t("Refreshing…").to_string()
+                        } else if is_zh() {
+                            format!("正在刷新 {done}/{total}…")
+                        } else {
+                            format!("Refreshing {done}/{total}…")
+                        };
+                        d.child(div().text_xs().text_color(p.text2).child(msg))
+                    })
                     .child(
-                        pill("hide-watched", Some(if s.hide_watched_in_feed { "eye-off" } else { "eye" }), if s.hide_watched_in_feed { "Watched hidden" } else { "Hide watched" }, cx).on_click(|_, _, cx| {
+                        pill("hide-watched", Some(if s.hide_watched_in_feed { "eye-off" } else { "eye" }), t(if s.hide_watched_in_feed { "Watched hidden" } else { "Hide watched" }), cx).on_click(|_, _, cx| {
                             store::update_settings(|s| s.hide_watched_in_feed ^= true);
                             cx.refresh_windows();
                         }),
                     )
-                    .child(pill("refresh", Some("refresh-cw"), "Refresh", cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
-                    .child(pill("manage", Some("users"), "Manage", cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
+                    .child(pill("refresh", Some("refresh-cw"), t("Refresh"), cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
+                    .child(pill("manage", Some("users"), t("Manage"), cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
             );
         let kind = self.kind;
         let vids: Vec<&VideoItem> = self
@@ -206,7 +226,7 @@ impl Render for FeedPage {
         let body: AnyElement = if vids.is_empty() && self.refreshing {
             spinner(cx).into_any_element()
         } else if vids.is_empty() {
-            empty_state("inbox", "No videos", "", cx).into_any_element()
+            empty_state("inbox", t("No videos"), "", cx).into_any_element()
         } else if kind == Kind::Shorts {
             let (_, w) = grid_columns(width, 200.0);
             grid(vids.iter().take(self.shown).map(|v| shorts_card(v, w, cx)).collect(), width).into_any_element()
@@ -216,15 +236,15 @@ impl Render for FeedPage {
             let bucket = |ts: Option<i64>| -> &'static str {
                 let d = ts.map(|t| now - t).unwrap_or(i64::MAX);
                 if d < 86400 {
-                    "Today"
+                    t("Today")
                 } else if d < 2 * 86400 {
-                    "Yesterday"
+                    t("Yesterday")
                 } else if d < 7 * 86400 {
-                    "This week"
+                    t("This week")
                 } else if d < 30 * 86400 {
-                    "This month"
+                    t("This month")
                 } else {
-                    "Older"
+                    t("Older")
                 }
             };
             let mut col = div().flex().flex_col().gap_8();
@@ -263,7 +283,7 @@ pub struct ChannelsPage {
 
 impl ChannelsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter channels"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Filter channels")));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         Self { filter, scroll: ScrollHandle::new(), profile: None }
     }
@@ -271,12 +291,13 @@ impl ChannelsPage {
 
 impl Render for ChannelsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::i18n::{is_zh, t};
         let p = pal(cx);
         let q = self.filter.read(cx).value().to_lowercase();
         let subs: Vec<store::Subscription> = store::subscriptions().into_iter().filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q)).collect();
         let profiles = store::profiles();
         let cur_profile = self.profile.and_then(|id| profiles.iter().find(|p| p.id == id).cloned());
-        let mut pbar = div().flex().items_center().gap_2().flex_wrap().child(chip("mp-none", "All", self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
+        let mut pbar = div().flex().items_center().gap_2().flex_wrap().child(chip("mp-none", t("All"), self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
             t.profile = None;
             cx.notify();
         })));
@@ -290,8 +311,8 @@ impl Render for ChannelsPage {
             );
         }
         pbar = pbar
-            .child(pill("mp-new", Some("plus"), "New profile", cx).on_click(|_, window, cx| {
-                prompt_text("New profile", "Profile name (e.g. Music, Tech)", window, cx, |name, _, cx| {
+            .child(pill("mp-new", Some("plus"), t("New profile"), cx).on_click(|_, window, cx| {
+                prompt_text(t("New profile"), t("Profile name (e.g. Music, Tech)"), window, cx, |name, _, cx| {
                     let colors = [0x3ea6ff, 0xff4e45, 0x2ba640, 0xffa000, 0xab47bc, 0x26c6da];
                     let c = colors[store::profiles().len() % colors.len()];
                     store::create_profile(&name, c);
@@ -299,9 +320,9 @@ impl Render for ChannelsPage {
                 });
             }))
             .when_some(self.profile, |d, id| {
-                d.child(pill("mp-del", Some("trash-2"), "Delete profile", cx).on_click(cx.listener(move |t, _, window, cx| {
+                d.child(pill("mp-del", Some("trash-2"), t("Delete profile"), cx).on_click(cx.listener(move |t_self, _, window, cx| {
                     let ent = cx.entity().downgrade();
-                    confirm("Delete profile?", "Channels stay subscribed.", "Delete", window, cx, move |_, cx| {
+                    confirm(t("Delete profile?"), t("Channels stay subscribed."), t("Delete"), window, cx, move |_, cx| {
                         store::delete_profile(id);
                         if let Some(e) = ent.upgrade() {
                             e.update(cx, |t, cx| {
@@ -310,7 +331,7 @@ impl Render for ChannelsPage {
                             });
                         }
                     });
-                    let _ = t;
+                    let _ = t_self;
                 })))
             });
         let mut list = div().flex().flex_col().gap_1();
@@ -343,7 +364,7 @@ impl Render for ChannelsPage {
                     .when_some(in_profile.zip(pid), |d, (inp, pid)| {
                         let cid3 = s.channel_id.clone();
                         d.child(
-                            pill(SharedString::from(format!("mpt-{}", s.channel_id)), Some(if inp { "square-check" } else { "square" }), "In profile", cx).on_click(move |_, _, cx| {
+                            pill(SharedString::from(format!("mpt-{}", s.channel_id)), Some(if inp { "square-check" } else { "square" }), t("In profile"), cx).on_click(move |_, _, cx| {
                                 store::set_profile_channel(pid, &cid3, !inp);
                                 cx.refresh_windows();
                             }),
@@ -355,17 +376,18 @@ impl Render for ChannelsPage {
                             for pr in store::profiles() {
                                 let member = pr.channels.contains(&cid2);
                                 let c = cid2.clone();
-                                items.push(MenuItem::new(if member { "square-check" } else { "square" }, format!("Profile: {}", pr.name), move |_, cx| {
+                                let label = if is_zh() { format!("分组：{}", pr.name) } else { format!("Profile: {}", pr.name) };
+                                items.push(MenuItem::new(if member { "square-check" } else { "square" }, label, move |_, cx| {
                                     store::set_profile_channel(pr.id, &c, !member);
                                     cx.refresh_windows();
                                 }));
                             }
                             let c = cid2.clone();
                             let n = name.clone();
-                            items.push(MenuItem::new("user-minus", "Unsubscribe", move |_, cx| {
+                            items.push(MenuItem::new("user-minus", t("Unsubscribe"), move |_, cx| {
                                 store::unsubscribe(&c);
                                 crate::ui::cards::sync_subscription(c.clone(), false, cx);
-                                toast(cx, format!("Unsubscribed from {n}"));
+                                toast(cx, if is_zh() { format!("已取消订阅 {n}") } else { format!("Unsubscribed from {n}") });
                                 cx.refresh_windows();
                             }));
                             open_menu(ev.position(), items, window, cx);
@@ -385,7 +407,7 @@ impl Render for ChannelsPage {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(section_title(format!("Subscriptions ({})", store::subscriptions().len()), cx))
+                            .child(section_title(format!("{} ({})", t("Subscriptions"), store::subscriptions().len()), cx))
                             .child(div().w(px(260.)).px_3().py_1().rounded_full().border_1().border_color(p.border).child(Input::new(&self.filter).appearance(false).cleanable(true))),
                     )
                     .child(pbar)

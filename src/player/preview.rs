@@ -106,7 +106,7 @@ pub fn hover(id: &str, hovered: bool, cx: &mut App) {
             return;
         }
         let id2 = id.clone();
-        let info = crate::ui::blocking(move || streams::get_streams(&id2)).await;
+        let info = crate::ui::blocking(move || streams::get_streams_fast(&id2)).await;
         let _ = cx.update(|cx| {
             let p = preview(cx);
             if p.read(cx).serial != serial {
@@ -189,7 +189,7 @@ impl Preview {
         }
         let (tx, rx) = futures::channel::mpsc::unbounded::<MpvEvent>();
         let ua = crate::api::http::BROWSER_UA;
-        let proxy = store::settings_snapshot().proxy.clone();
+        let proxy = crate::store::proxy_setting().unwrap_or_default();
         let mut opts: Vec<(&str, &str)> = vec![
             ("vo", "libmpv"),
             ("hwdec", "no"),
